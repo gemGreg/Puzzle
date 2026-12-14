@@ -237,8 +237,29 @@ html, body {
 
 .welcome-options {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.select-label-card {
+  margin-left: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.select-label-card select {
+  height: 26px;
+}
+
+.select-label-card .custom-count-input {
+  height: 26px;
 }
 
 .checkbox-label-card {
