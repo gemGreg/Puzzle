@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Puzzle — Gra Układanka</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="toolbar" role="toolbar" aria-label="Sterowanie grą">
+      <div class="toolbar-group">
+        <button id="btn-choose-image" class="btn btn-primary" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <polyline points="21 15 16 10 5 21"></polyline>
+          </svg>
+          <span>Wybierz obraz...</span>
+        </button>
+        <input id="file-input" type="file" accept="image/*" hidden />
+
+        <label class="select-label" for="piece-count">
+          <span>Liczba puzzli:</span>
+          <select id="piece-count" title="Liczba elementów">
+            <option value="12">~12</option>
+            <option value="24" selected>~24</option>
+            <option value="48">~48</option>
+            <option value="80">~80</option>
+            <option value="120">~120</option>
+          </select>
+        </label>
+
+        <button id="btn-reshuffle" class="btn btn-secondary" type="button" disabled title="Potnij ponownie z nowym losowym kształtem i rozrzuć">
+          Nowy układ
+        </button>
+      </div>
+
+      <div class="toolbar-group toolbar-stats" id="stats-panel" hidden>
+        <span class="stat-pill" id="stat-pieces" title="Liczba połączonych części">Grupy: 0 / 0</span>
+        <span class="stat-pill" id="stat-progress">0%</span>
+        <span class="stat-pill" id="stat-timer">00:00</span>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="btn-preview" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj podgląd oryginału">
+          Podgląd
+        </button>
+        <button id="btn-center" class="btn btn-ghost" type="button" disabled title="Wyśrodkuj widok na puzzlach">
+          Wyśrodkuj
+        </button>
+        <div class="zoom-controls" title="Przybliżenie">
+          <button id="btn-zoom-out" class="btn btn-icon" type="button" disabled aria-label="Oddal">−</button>
+          <span id="zoom-label" class="zoom-label">100%</span>
+          <button id="btn-zoom-in" class="btn btn-icon" type="button" disabled aria-label="Przybliż">+</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="board-container" class="board-container">
+      <canvas id="puzzle-canvas"></canvas>
+
+      <div id="welcome-overlay" class="overlay-card">
+        <div class="welcome-icon" aria-hidden="true">
+          <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>
+          </svg>
+        </div>
+        <h1>Puzzle z własnego obrazu</h1>
+        <p>Wybierz dowolny plik graficzny z dysku (JPG, PNG, WebP) lub upuść go tutaj. Gra potnie obraz na nieregularne, zaokrąglone puzzle i rozrzuci je na planszy.</p>
+        <div class="welcome-actions">
+          <button id="btn-welcome-choose" class="btn btn-primary btn-lg" type="button">Wybierz obraz...</button>
+          <button id="btn-sample-image" class="btn btn-secondary btn-lg" type="button">Użyj obrazu testowego</button>
+        </div>
+        <ul class="welcome-hints">
+          <li><strong>Lewy przycisk myszy:</strong> przenoszenie puzzli i całych połączonych grup</li>
+          <li><strong>Zbliżenie i puszczenie:</strong> pasujące elementy łączą się na stałe</li>
+          <li><strong>Prawy przycisk myszy:</strong> przesuwanie ekranu planszy</li>
+        </ul>
+      </div>
+
+      <aside id="preview-box" class="preview-box" hidden>
+        <div class="preview-header">
+          <span>Podgląd obrazu</span>
+          <button id="btn-close-preview" class="btn-close-small" type="button" aria-label="Zamknij podgląd">×</button>
+        </div>
+        <img id="preview-img" alt="Podgląd układanego obrazu" />
+      </aside>
+
+      <div id="win-banner" class="win-banner" hidden>
+        <div class="win-content">
+          <span class="win-badge">Gratulacje!</span>
+          <h2>Układanka ukończona!</h2>
+          <p id="win-details">Wszystkie elementy zostały połączone.</p>
+          <div class="win-actions">
+            <button id="btn-win-again" class="btn btn-primary" type="button">Zagraj ponownie</button>
+            <button id="btn-win-choose" class="btn btn-secondary" type="button">Wybierz obraz...</button>
+            <button id="btn-win-dismiss" class="btn btn-ghost" type="button">Zobacz układankę</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="drop-overlay" class="drop-overlay" hidden>
+        <div class="drop-message">Upuść obraz, aby ułożyć z niego puzzle</div>
+      </div>
+
+      <div class="controls-hint" id="controls-hint">
+        <span><b>LPM</b> przeciągnij puzzle</span>
+        <span class="dot">•</span>
+        <span><b>PPM</b> przesuwaj planszę</span>
+        <span class="dot">•</span>
+        <span><b>Kółko</b> przybliżenie</span>
+      </div>
+    </main>
+  </div>
+
+  <script defer src="js/geometry.js"></script>
+  <script defer src="js/game.js"></script>
+</body>
+</html>
