@@ -2,6 +2,7 @@
   'use strict';
 
   const PuzzleGeometry = global.PuzzleGeometry;
+  const PuzzleStorage = global.PuzzleStorage;
 
   // DOM Elements
   const canvas = document.getElementById('puzzle-canvas');
@@ -18,10 +19,12 @@
   const customPieceCount = document.getElementById('custom-piece-count');
   const toggleRotation = document.getElementById('toggle-rotation');
   const welcomeToggleRotation = document.getElementById('welcome-toggle-rotation');
-  const hintRotateDot = document.getElementById('hint-rotate-dot');
-  const hintRotateText = document.getElementById('hint-rotate-text');
+  const rotationSpeedInput = document.getElementById('rotation-speed');
+  const rotationSpeedLabel = document.getElementById('rotation-speed-label');
+  const hintWheelText = document.getElementById('hint-wheel-text');
   const btnReshuffle = document.getElementById('btn-reshuffle');
   const btnPreview = document.getElementById('btn-preview');
+  const btnPreviewGrid = document.getElementById('btn-preview-grid');
   const btnCenter = document.getElementById('btn-center');
   const btnZoomIn = document.getElementById('btn-zoom-in');
   const btnZoomOut = document.getElementById('btn-zoom-out');
@@ -35,6 +38,7 @@
   const welcomeOverlay = document.getElementById('welcome-overlay');
   const previewBox = document.getElementById('preview-box');
   const previewImg = document.getElementById('preview-img');
+  const previewGridCanvas = document.getElementById('preview-grid-canvas');
   const btnClosePreview = document.getElementById('btn-close-preview');
   const winBanner = document.getElementById('win-banner');
   const winDetails = document.getElementById('win-details');
@@ -42,14 +46,22 @@
   const btnWinDismiss = document.getElementById('btn-win-dismiss');
   const dropOverlay = document.getElementById('drop-overlay');
 
+  const ROTATION_STEP_DEG = 5;
+  const DEFAULT_ROTATION_SPEED_DEG = 10;
+  const ANGLE_SNAP_TOLERANCE_DEG = 15;
+  const ROTATION_SPEED_STORAGE_KEY = 'puzzle_rotation_speed_deg';
+
   // Game State
   const state = {
     sourceImage: null,       // HTMLImageElement or HTMLCanvasElement
+    imageDataUrl: null,      // Data URL for persistence across sessions
     sourceCanvas: null,      // Pre-scaled crisp offscreen canvas matching boardW x boardH * scale
     imageScale: 1,
     puzzle: null,            // Output from PuzzleGeometry.generatePuzzle
-    rotationEnabled: false,
-    groups: [],              // Array of { id, x, y, rot, zIndex, pieces, localBounds }
+    serializedPuzzle: null,  // Cached JSON-safe puzzle geometry for fast saving
+    rotationEnabled: true,
+    rotationSpeedDeg: DEFAULT_ROTATION_SPEED_DEG,
+    groups: [],              // Array of { id, x, y, angleDeg, zIndex, pieces, localBounds }
     maxZ: 1,
     nextGroupId: 1,
     camera: { x: 0, y: 0, zoom: 1 },
@@ -63,6 +75,8 @@
     elapsedSeconds: 0,
     timerInterval: null,
     solved: false,
+    previewWidth: 220,
+    previewGridEnabled: false,
     needsRender: true
   };
 
@@ -73,6 +87,9 @@
     const rect = boardContainer.getBoundingClientRect();
     canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    if (!previewBox.hidden) {
+      applyPreviewWidth(state.previewWidth);
+    }
     state.needsRender = true;
   }
 
@@ -210,8 +227,21 @@
     img.src = url;
   }
 
+  function createSourceCanvas(img, boardW, boardH) {
+    const targetSrcScale = Math.min(2.2, Math.max(1, Math.min(2400 / boardW, 2400 / boardH)));
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = Math.round(boardW * targetSrcScale);
+    srcCanvas.height = Math.round(boardH * targetSrcScale);
+    const sCtx = srcCanvas.getContext('2d');
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
+    sCtx.drawImage(img, 0, 0, srcCanvas.width, srcCanvas.height);
+    return { srcCanvas, targetSrcScale };
+  }
+
   function startNewPuzzleWithImage(img, previewUrl) {
     state.sourceImage = img;
+    state.imageDataUrl = previewUrl;
     previewImg.src = previewUrl;
     welcomeOverlay.hidden = true;
     winBanner.hidden = true;
@@ -219,9 +249,14 @@
 
     btnReshuffle.disabled = false;
     btnPreview.disabled = false;
+    btnPreviewGrid.disabled = false;
     btnCenter.disabled = false;
     btnZoomIn.disabled = false;
     btnZoomOut.disabled = false;
+
+    previewBox.hidden = false;
+    btnPreview.classList.add('active');
+    applyPreviewWidth(state.previewWidth || 220);
 
     buildAndScatterPuzzle();
   }
@@ -256,21 +291,13 @@
       boardW = Math.round(boardH * (rawW / rawH));
     }
 
-    // Create crisp scaled source canvas (capped at 2400px for smooth memory & rendering)
-    const targetSrcScale = Math.min(2.2, Math.max(1, Math.min(2400 / boardW, 2400 / boardH)));
-    const srcCanvas = document.createElement('canvas');
-    srcCanvas.width = Math.round(boardW * targetSrcScale);
-    srcCanvas.height = Math.round(boardH * targetSrcScale);
-    const sCtx = srcCanvas.getContext('2d');
-    sCtx.imageSmoothingEnabled = true;
-    sCtx.imageSmoothingQuality = 'high';
-    sCtx.drawImage(img, 0, 0, srcCanvas.width, srcCanvas.height);
-
+    const { srcCanvas, targetSrcScale } = createSourceCanvas(img, boardW, boardH);
     state.sourceCanvas = srcCanvas;
     state.imageScale = targetSrcScale;
 
     const puzzle = PuzzleGeometry.generatePuzzle(boardW, boardH, targetPieces);
     state.puzzle = puzzle;
+    state.serializedPuzzle = PuzzleGeometry.serializePuzzle(puzzle);
     state.rotationEnabled = toggleRotation.checked;
     state.groups = [];
     state.maxZ = 1;
@@ -282,9 +309,11 @@
 
     scatterPieces(puzzle);
     centerView();
-    resetTimer();
+    resetTimer(0);
     updateStats();
+    drawPreviewGrid();
     state.needsRender = true;
+    saveGameNow();
   }
 
   /**
@@ -331,14 +360,16 @@
         targetCenterY = (Math.random() - 0.5) * spreadH;
       }
 
-      const rot = state.rotationEnabled ? Math.floor(Math.random() * 4) : 0;
-      const rotatedCenter = rotateLocal(piece.centerX, piece.centerY, rot);
+      const angleDeg = state.rotationEnabled
+        ? Math.floor(Math.random() * (360 / ROTATION_STEP_DEG)) * ROTATION_STEP_DEG
+        : 0;
+      const rotatedCenter = rotateLocal(piece.centerX, piece.centerY, angleDeg);
 
       const group = {
         id: state.nextGroupId++,
         x: targetCenterX - rotatedCenter.x,
         y: targetCenterY - rotatedCenter.y,
-        rot,
+        angleDeg,
         zIndex: state.maxZ++,
         pieces: [piece],
         localBounds: {
@@ -353,37 +384,69 @@
     });
   }
 
-  function rotateLocal(lx, ly, rot) {
-    switch (rot & 3) {
-      case 1: return { x: -ly, y: lx };
-      case 2: return { x: -lx, y: -ly };
-      case 3: return { x: ly, y: -lx };
-      default: return { x: lx, y: ly };
-    }
+  function normalizeAngleDeg(deg) {
+    return ((deg % 360) + 360) % 360;
+  }
+
+  function angularDistanceDeg(a, b) {
+    const diff = Math.abs(normalizeAngleDeg(a - b));
+    return diff > 180 ? 360 - diff : diff;
+  }
+
+  function rotateLocal(lx, ly, angleDeg) {
+    const rad = angleDeg * (Math.PI / 180);
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return {
+      x: c * lx - s * ly,
+      y: s * lx + c * ly
+    };
+  }
+
+  function localToWorld(group, lx, ly) {
+    const r = rotateLocal(lx, ly, group.angleDeg);
+    return {
+      x: group.x + r.x,
+      y: group.y + r.y
+    };
   }
 
   function worldToGroupLocal(group, wx, wy) {
     const dx = wx - group.x;
     const dy = wy - group.y;
-    switch (group.rot & 3) {
-      case 1: return { x: dy, y: -dx };
-      case 2: return { x: -dx, y: -dy };
-      case 3: return { x: -dy, y: dx };
-      default: return { x: dx, y: dy };
-    }
+    const rad = group.angleDeg * (Math.PI / 180);
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return {
+      x: c * dx + s * dy,
+      y: -s * dx + c * dy
+    };
   }
 
-  function getRotatedBounds(lb, rot) {
-    switch (rot & 3) {
-      case 1: return { minX: -lb.maxY, minY: lb.minX, maxX: -lb.minY, maxY: lb.maxX };
-      case 2: return { minX: -lb.maxX, minY: -lb.maxY, maxX: -lb.minX, maxY: -lb.minY };
-      case 3: return { minX: lb.minY, minY: -lb.maxX, maxX: lb.maxY, maxY: -lb.minX };
-      default: return { minX: lb.minX, minY: lb.minY, maxX: lb.maxX, maxY: lb.maxY };
-    }
+  function getRotatedBounds(lb, angleDeg) {
+    const rad = angleDeg * (Math.PI / 180);
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+
+    const x1 = c * lb.minX - s * lb.minY;
+    const y1 = s * lb.minX + c * lb.minY;
+    const x2 = c * lb.maxX - s * lb.minY;
+    const y2 = s * lb.maxX + c * lb.minY;
+    const x3 = c * lb.maxX - s * lb.maxY;
+    const y3 = s * lb.maxX + c * lb.maxY;
+    const x4 = c * lb.minX - s * lb.maxY;
+    const y4 = s * lb.minX + c * lb.maxY;
+
+    return {
+      minX: Math.min(x1, x2, x3, x4),
+      minY: Math.min(y1, y2, y3, y4),
+      maxX: Math.max(x1, x2, x3, x4),
+      maxY: Math.max(y1, y2, y3, y4)
+    };
   }
 
   function getGroupWorldBounds(group) {
-    const rb = getRotatedBounds(group.localBounds, group.rot);
+    const rb = getRotatedBounds(group.localBounds, group.angleDeg);
     return {
       minX: group.x + rb.minX,
       minY: group.y + rb.minY,
@@ -392,11 +455,32 @@
     };
   }
 
-  function rotateGroupAroundWorldPoint(group, pivotWx, pivotWy) {
+  function computeNextAngleWithCardinalStop(oldAngleDeg, deltaDeg) {
+    const old = normalizeAngleDeg(oldAngleDeg);
+    if (deltaDeg > 0) {
+      const k = Math.floor(old / 90) + 1;
+      const distToCardinal = k * 90 - old;
+      if (distToCardinal > 0.001 && distToCardinal < deltaDeg) {
+        return normalizeAngleDeg(k * 90);
+      }
+    } else if (deltaDeg < 0) {
+      const absDelta = -deltaDeg;
+      const prevCardinal = Math.floor((old - 0.001) / 90) * 90;
+      const distToCardinal = old - prevCardinal;
+      if (distToCardinal > 0.001 && distToCardinal < absDelta) {
+        return normalizeAngleDeg(prevCardinal);
+      }
+    }
+    return normalizeAngleDeg(old + deltaDeg);
+  }
+
+  function rotateGroupAroundWorldPoint(group, pivotWx, pivotWy, deltaDeg, snapCardinal = true) {
     const localPivot = worldToGroupLocal(group, pivotWx, pivotWy);
-    const nextRot = (group.rot + 1) & 3;
-    const rotated = rotateLocal(localPivot.x, localPivot.y, nextRot);
-    group.rot = nextRot;
+    const nextAngle = snapCardinal
+      ? computeNextAngleWithCardinalStop(group.angleDeg, deltaDeg)
+      : normalizeAngleDeg(group.angleDeg + deltaDeg);
+    const rotated = rotateLocal(localPivot.x, localPivot.y, nextAngle);
+    group.angleDeg = nextAngle;
     group.x = pivotWx - rotated.x;
     group.y = pivotWy - rotated.y;
     if (state.dragGroup === group) {
@@ -453,6 +537,7 @@
     state.camera.y = screenY - worldY * clamped;
     updateZoomLabel();
     state.needsRender = true;
+    scheduleSave(300);
   }
 
   function updateZoomLabel() {
@@ -547,9 +632,11 @@
         const neighbor = piecesById[nid];
         const neighborGroup = neighbor.group;
         if (!neighborGroup || neighborGroup === dragGroup) continue;
-        if (neighborGroup.rot !== dragGroup.rot) continue;
+        if (angularDistanceDeg(neighborGroup.angleDeg, dragGroup.angleDeg) > ANGLE_SNAP_TOLERANCE_DEG) continue;
 
-        const dist = Math.hypot(neighborGroup.x - dragGroup.x, neighborGroup.y - dragGroup.y);
+        const posActual = localToWorld(dragGroup, piece.centerX, piece.centerY);
+        const posExpected = localToWorld(neighborGroup, piece.centerX, piece.centerY);
+        const dist = Math.hypot(posExpected.x - posActual.x, posExpected.y - posActual.y);
         if (dist <= snapThreshold && dist < bestDist) {
           bestDist = dist;
           bestTarget = neighborGroup;
@@ -559,7 +646,8 @@
 
     if (!bestTarget) return;
 
-    // Snap dragged group into exact alignment with the matched target group
+    // Snap dragged group into exact angle and position alignment with the matched target group
+    dragGroup.angleDeg = bestTarget.angleDeg;
     dragGroup.x = bestTarget.x;
     dragGroup.y = bestTarget.y;
 
@@ -602,9 +690,11 @@
           if (nid < 0) continue;
           const otherGroup = piecesById[nid].group;
           if (!otherGroup || otherGroup === bestTarget) continue;
-          if (otherGroup.rot !== bestTarget.rot) continue;
+          if (angularDistanceDeg(otherGroup.angleDeg, bestTarget.angleDeg) > ANGLE_SNAP_TOLERANCE_DEG) continue;
 
-          const dist = Math.hypot(otherGroup.x - bestTarget.x, otherGroup.y - bestTarget.y);
+          const posActual = localToWorld(otherGroup, piece.centerX, piece.centerY);
+          const posExpected = localToWorld(bestTarget, piece.centerX, piece.centerY);
+          const dist = Math.hypot(posExpected.x - posActual.x, posExpected.y - posActual.y);
           if (dist <= snapThreshold) {
             absorbGroup(bestTarget, otherGroup);
             expanded = true;
@@ -661,16 +751,199 @@
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
-  function resetTimer() {
+  function resetTimer(initialSeconds = 0) {
     stopTimer();
-    state.startTime = Date.now();
-    state.elapsedSeconds = 0;
-    statTimer.textContent = '00:00';
+    state.elapsedSeconds = initialSeconds;
+    state.startTime = Date.now() - initialSeconds * 1000;
+    statTimer.textContent = formatTime(state.elapsedSeconds);
+    if (state.solved) return;
     state.timerInterval = setInterval(() => {
       if (state.solved) return;
       state.elapsedSeconds = Math.floor((Date.now() - state.startTime) / 1000);
       statTimer.textContent = formatTime(state.elapsedSeconds);
     }, 500);
+  }
+
+  let saveTimeoutId = null;
+
+  function saveGameNow() {
+    if (!PuzzleStorage || !state.puzzle || !state.imageDataUrl || !state.serializedPuzzle) return;
+    if (saveTimeoutId) {
+      clearTimeout(saveTimeoutId);
+      saveTimeoutId = null;
+    }
+
+    const elapsedSeconds = state.solved
+      ? state.elapsedSeconds
+      : Math.floor((Date.now() - state.startTime) / 1000);
+
+    const payload = {
+      version: 1,
+      imageDataUrl: state.imageDataUrl,
+      puzzle: state.serializedPuzzle,
+      rotationEnabled: state.rotationEnabled,
+      groups: state.groups.map((g) => ({
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        angleDeg: g.angleDeg || 0,
+        zIndex: g.zIndex,
+        pieceIds: g.pieces.map((p) => p.id),
+        localBounds: g.localBounds
+      })),
+      maxZ: state.maxZ,
+      nextGroupId: state.nextGroupId,
+      camera: {
+        x: state.camera.x,
+        y: state.camera.y,
+        zoom: state.camera.zoom
+      },
+      elapsedSeconds,
+      solved: state.solved,
+      settings: {
+        pieceCountSelect: selectPieceCount.value,
+        customPieceCount: customPieceCount.value,
+        previewOpen: !previewBox.hidden,
+        previewWidth: state.previewWidth,
+        previewGridOpen: state.previewGridEnabled,
+        rotationSpeedDeg: state.rotationSpeedDeg
+      }
+    };
+
+    PuzzleStorage.save(payload);
+  }
+
+  function scheduleSave(delayMs = 250) {
+    if (!PuzzleStorage || !state.puzzle) return;
+    if (saveTimeoutId) clearTimeout(saveTimeoutId);
+    saveTimeoutId = setTimeout(saveGameNow, delayMs);
+  }
+
+  async function restoreSavedGame() {
+    if (!PuzzleStorage) {
+      welcomeOverlay.hidden = false;
+      return;
+    }
+    const saved = await PuzzleStorage.load();
+    if (!saved || !saved.imageDataUrl || !saved.puzzle || !Array.isArray(saved.groups)) {
+      welcomeOverlay.hidden = false;
+      return;
+    }
+
+    const img = new Image();
+    img.onload = () => {
+      try {
+        if (saved.settings) {
+          if (saved.settings.pieceCountSelect) {
+            selectPieceCount.value = saved.settings.pieceCountSelect;
+          }
+          if (saved.settings.customPieceCount) {
+            customPieceCount.value = saved.settings.customPieceCount;
+          }
+          customPieceCount.hidden = selectPieceCount.value !== 'custom';
+          const previewOpen = saved.settings.previewOpen !== undefined ? Boolean(saved.settings.previewOpen) : true;
+          previewBox.hidden = !previewOpen;
+          btnPreview.classList.toggle('active', previewOpen);
+          applyPreviewWidth(saved.settings.previewWidth || 220);
+          state.previewGridEnabled = Boolean(saved.settings.previewGridOpen);
+          btnPreviewGrid.classList.toggle('active', state.previewGridEnabled);
+          previewGridCanvas.hidden = !state.previewGridEnabled;
+          if (saved.settings.rotationSpeedDeg !== undefined) {
+            try {
+              if (localStorage.getItem(ROTATION_SPEED_STORAGE_KEY) === null) {
+                applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
+              }
+            } catch (_) {
+              applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
+            }
+          }
+        } else {
+          previewBox.hidden = false;
+          btnPreview.classList.add('active');
+          applyPreviewWidth(220);
+        }
+
+        syncRotationSetting(Boolean(saved.rotationEnabled));
+
+        const puzzle = PuzzleGeometry.rehydratePuzzle(saved.puzzle);
+        const { srcCanvas, targetSrcScale } = createSourceCanvas(img, puzzle.boardW, puzzle.boardH);
+
+        state.sourceImage = img;
+        state.imageDataUrl = saved.imageDataUrl;
+        state.sourceCanvas = srcCanvas;
+        state.imageScale = targetSrcScale;
+        state.puzzle = puzzle;
+        state.serializedPuzzle = saved.puzzle;
+        state.maxZ = saved.maxZ || 1;
+        state.nextGroupId = saved.nextGroupId || 1;
+        state.dragGroup = null;
+        state.snapFlashes = [];
+        state.solved = Boolean(saved.solved);
+
+        const piecesById = puzzle.pieces;
+        const restoredGroups = [];
+        const sortedSavedGroups = saved.groups.slice().sort((a, b) => a.zIndex - b.zIndex);
+        for (let i = 0; i < sortedSavedGroups.length; i++) {
+          const sg = sortedSavedGroups[i];
+          const groupPieces = [];
+          for (let j = 0; j < sg.pieceIds.length; j++) {
+            const p = piecesById[sg.pieceIds[j]];
+            if (p) groupPieces.push(p);
+          }
+          if (!groupPieces.length) continue;
+          const group = {
+            id: sg.id,
+            x: sg.x,
+            y: sg.y,
+            angleDeg: sg.angleDeg !== undefined ? sg.angleDeg : ((sg.rot || 0) * 90),
+            zIndex: sg.zIndex,
+            pieces: groupPieces,
+            localBounds: sg.localBounds
+          };
+          for (let j = 0; j < groupPieces.length; j++) {
+            groupPieces[j].group = group;
+          }
+          restoredGroups.push(group);
+        }
+        state.groups = restoredGroups;
+
+        if (saved.camera) {
+          state.camera.x = saved.camera.x;
+          state.camera.y = saved.camera.y;
+          state.camera.zoom = saved.camera.zoom;
+        }
+
+        previewImg.src = saved.imageDataUrl;
+        welcomeOverlay.hidden = true;
+        statsPanel.hidden = false;
+        btnReshuffle.disabled = false;
+        btnPreview.disabled = false;
+        btnPreviewGrid.disabled = false;
+        btnCenter.disabled = false;
+        btnZoomIn.disabled = false;
+        btnZoomOut.disabled = false;
+
+        if (state.solved) {
+          winDetails.textContent = `Połączono wszystkie ${puzzle.pieces.length} puzzli w czasie ${formatTime(saved.elapsedSeconds || 0)}.`;
+          winBanner.hidden = false;
+        } else {
+          winBanner.hidden = true;
+        }
+
+        updateZoomLabel();
+        updateStats();
+        resetTimer(saved.elapsedSeconds || 0);
+        drawPreviewGrid();
+        state.needsRender = true;
+      } catch (_) {
+        welcomeOverlay.hidden = false;
+      }
+    };
+    img.onerror = () => {
+      welcomeOverlay.hidden = false;
+      PuzzleStorage.clear();
+    };
+    img.src = saved.imageDataUrl;
   }
 
   function stopTimer() {
@@ -702,7 +975,7 @@
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
 
-    // Right button (2) or Middle button (1): Pan the board (unless holding a piece with LPM)
+    // Right button (2) or Middle button (1): Pan the board immediately
     if (e.button === 2 || e.button === 1) {
       e.preventDefault();
       if (state.dragGroup) return;
@@ -714,7 +987,7 @@
       return;
     }
 
-    // Left button (0): Drag puzzle piece / group
+    // Left button (0): Drag puzzle piece / group only (no board panning)
     if (e.button === 0) {
       const world = screenToWorld(pos.x, pos.y);
       const hitGroup = findTopGroupAtWorld(world.x, world.y);
@@ -732,20 +1005,34 @@
     }
   });
 
-  // Chorded mouse click: while holding LPM (dragGroup active), clicking RMB rotates by 90 deg
-  canvas.addEventListener('mousedown', (e) => {
-    if (!state.puzzle || !state.rotationEnabled) return;
-    if (e.button === 2 && state.dragGroup) {
-      e.preventDefault();
-      const pos = getCanvasCoords(e);
-      const world = screenToWorld(pos.x, pos.y);
-      rotateGroupAroundWorldPoint(state.dragGroup, world.x, world.y);
+  function releaseDraggedGroup() {
+    if (!state.dragGroup) return false;
+    const releasedGroup = state.dragGroup;
+    state.dragGroup = null;
+    canvas.style.cursor = 'grab';
+    trySnapAndMerge(releasedGroup);
+    state.needsRender = true;
+    return true;
+  }
+
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0 && state.dragGroup) {
+      if (releaseDraggedGroup()) {
+        saveGameNow();
+      }
     }
   });
 
   window.addEventListener('pointermove', (e) => {
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
+
+    // Ensure LPM release is caught even if another button is pressed
+    if (state.dragGroup && (e.buttons & 1) === 0) {
+      if (releaseDraggedGroup()) {
+        saveGameNow();
+      }
+    }
 
     if (state.isPanning) {
       const dx = pos.x - state.panLast.x;
@@ -774,18 +1061,23 @@
   });
 
   function finishPointerAction(e) {
+    let changed = false;
+
     if (state.isPanning && (e.button === state.panButton || e.type === 'pointercancel')) {
       state.isPanning = false;
       state.panButton = -1;
       canvas.style.cursor = 'default';
+      changed = true;
     }
 
     if (state.dragGroup && (e.button === 0 || e.type === 'pointercancel')) {
-      const releasedGroup = state.dragGroup;
-      state.dragGroup = null;
-      canvas.style.cursor = 'grab';
-      trySnapAndMerge(releasedGroup);
-      state.needsRender = true;
+      if (releaseDraggedGroup()) {
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      saveGameNow();
     }
   }
 
@@ -793,9 +1085,23 @@
   window.addEventListener('pointercancel', finishPointerAction);
 
   canvas.addEventListener('wheel', (e) => {
-    if (!state.puzzle) return;
+    if (!state.puzzle || e.deltaY === 0) return;
     e.preventDefault();
     const pos = getCanvasCoords(e);
+    if (state.rotationEnabled) {
+      const world = screenToWorld(pos.x, pos.y);
+      const targetGroup = state.dragGroup || findTopGroupAtWorld(world.x, world.y);
+      if (targetGroup) {
+        if (!state.dragGroup) {
+          bringGroupToFront(targetGroup);
+        }
+        const step = e.shiftKey ? 1 : state.rotationSpeedDeg;
+        const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
+        rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
+        scheduleSave(250);
+        return;
+      }
+    }
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
     setZoomAt(state.camera.zoom * factor, pos.x, pos.y);
   }, { passive: false });
@@ -845,18 +1151,79 @@
     if (file) loadFile(file);
   });
 
+  function applyRotationSpeed(deg, persist = true) {
+    const parsed = parseInt(deg, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(5, Math.min(30, Math.round(parsed / 5) * 5))
+      : DEFAULT_ROTATION_SPEED_DEG;
+    state.rotationSpeedDeg = clamped;
+    rotationSpeedInput.value = String(clamped);
+    const mult = clamped / DEFAULT_ROTATION_SPEED_DEG;
+    rotationSpeedLabel.textContent = `${Number.isInteger(mult) ? mult : mult.toFixed(1)}×`;
+
+    if (persist) {
+      try {
+        localStorage.setItem(ROTATION_SPEED_STORAGE_KEY, String(clamped));
+      } catch (_) {}
+      scheduleSave(150);
+    }
+  }
+
+  function loadStoredRotationSpeed() {
+    try {
+      const stored = localStorage.getItem(ROTATION_SPEED_STORAGE_KEY);
+      if (stored !== null) {
+        applyRotationSpeed(stored, false);
+        return;
+      }
+    } catch (_) {}
+    applyRotationSpeed(DEFAULT_ROTATION_SPEED_DEG, false);
+  }
+
   function syncRotationSetting(enabled) {
     state.rotationEnabled = enabled;
     toggleRotation.checked = enabled;
     welcomeToggleRotation.checked = enabled;
-    hintRotateDot.hidden = !enabled;
-    hintRotateText.hidden = !enabled;
+    hintWheelText.textContent = enabled ? 'obróć puzzel / przybliż' : 'przybliżenie';
+    rotationSpeedInput.disabled = !enabled;
+  }
+
+  rotationSpeedInput.addEventListener('input', () => {
+    applyRotationSpeed(rotationSpeedInput.value, true);
+  });
+
+  rotationSpeedInput.addEventListener('change', () => {
+    applyRotationSpeed(rotationSpeedInput.value, true);
+    saveGameNow();
+  });
+
+  function applyRotationModeToExistingGroups(enabled) {
+    if (!state.puzzle || !state.groups.length) return;
+    for (let i = 0; i < state.groups.length; i++) {
+      const group = state.groups[i];
+      const lb = group.localBounds;
+      const localCenterX = (lb.minX + lb.maxX) / 2;
+      const localCenterY = (lb.minY + lb.maxY) / 2;
+      const worldCenter = localToWorld(group, localCenterX, localCenterY);
+      const targetAngle = enabled
+        ? Math.floor(Math.random() * (360 / ROTATION_STEP_DEG)) * ROTATION_STEP_DEG
+        : 0;
+      rotateGroupAroundWorldPoint(
+        group,
+        worldCenter.x,
+        worldCenter.y,
+        targetAngle - group.angleDeg,
+        false
+      );
+    }
+    state.needsRender = true;
+    saveGameNow();
   }
 
   toggleRotation.addEventListener('change', () => {
     syncRotationSetting(toggleRotation.checked);
-    if (state.sourceImage) {
-      buildAndScatterPuzzle();
+    if (state.puzzle) {
+      applyRotationModeToExistingGroups(toggleRotation.checked);
     }
   });
 
@@ -898,17 +1265,155 @@
     winBanner.hidden = true;
   });
 
+  function drawPreviewGrid() {
+    previewGridCanvas.hidden = !state.previewGridEnabled;
+    if (!state.previewGridEnabled || previewBox.hidden || !state.puzzle) return;
+
+    const w = previewImg.clientWidth;
+    const h = previewImg.clientHeight;
+    if (w <= 0 || h <= 0) return;
+
+    const scaleX = w / state.puzzle.boardW;
+    const scaleY = h / state.puzzle.boardH;
+    previewGridCanvas.width = Math.max(1, Math.round(w * dpr));
+    previewGridCanvas.height = Math.max(1, Math.round(h * dpr));
+
+    const pCtx = previewGridCanvas.getContext('2d');
+    pCtx.save();
+    pCtx.setTransform(dpr * scaleX, 0, 0, dpr * scaleY, 0, 0);
+    pCtx.lineCap = 'round';
+    pCtx.lineJoin = 'round';
+
+    const invScale = 1 / Math.min(scaleX, scaleY);
+    const pieces = state.puzzle.pieces;
+
+    // Dark halo pass + crisp light line pass so cut lines read clearly on any image
+    pCtx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    pCtx.lineWidth = Math.max(1.2, 2.0 * invScale);
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      for (let s = 0; s < p.sides.length; s++) {
+        const side = p.sides[s];
+        if (side.neighborId > p.id) {
+          pCtx.stroke(side.edgePath);
+        }
+      }
+    }
+
+    pCtx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    pCtx.lineWidth = Math.max(0.6, 0.95 * invScale);
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      for (let s = 0; s < p.sides.length; s++) {
+        const side = p.sides[s];
+        if (side.neighborId > p.id) {
+          pCtx.stroke(side.edgePath);
+        }
+      }
+    }
+
+    pCtx.restore();
+  }
+
+  function applyPreviewWidth(width) {
+    const header = previewBox.querySelector('.preview-header');
+    const headerH = header ? header.offsetHeight : 30;
+    const maxBoardW = Math.max(220, boardContainer.clientWidth - 28);
+    const maxBoardH = Math.max(160, boardContainer.clientHeight - 28 - headerH);
+    const img = state.sourceImage;
+    const aspect = img && (img.naturalWidth || img.width) && (img.naturalHeight || img.height)
+      ? (img.naturalWidth || img.width) / (img.naturalHeight || img.height)
+      : 1.5;
+    const maxWidthByHeight = maxBoardH * aspect;
+    const clamped = Math.round(Math.max(140, Math.min(width, maxBoardW, maxWidthByHeight)));
+    state.previewWidth = clamped;
+    previewBox.style.width = `${clamped}px`;
+    drawPreviewGrid();
+  }
+
+  // Edge & corner resize handles for #preview-box
+  let previewResize = null;
+  previewBox.querySelectorAll('.preview-resize-handle').forEach((handle) => {
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const mode = handle.getAttribute('data-resize');
+      previewResize = {
+        mode,
+        startX: e.clientX,
+        startY: e.clientY,
+        startWidth: previewBox.getBoundingClientRect().width,
+        startImgHeight: previewImg.getBoundingClientRect().height || 140
+      };
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!previewResize) return;
+    const dx = e.clientX - previewResize.startX;
+    const dy = e.clientY - previewResize.startY;
+    const img = state.sourceImage;
+    const aspect = img && (img.naturalWidth || img.width) && (img.naturalHeight || img.height)
+      ? (img.naturalWidth || img.width) / (img.naturalHeight || img.height)
+      : 1.5;
+
+    let nextWidth = previewResize.startWidth;
+    if (previewResize.mode === 'left') {
+      nextWidth = previewResize.startWidth - dx;
+    } else if (previewResize.mode === 'bottom') {
+      nextWidth = (previewResize.startImgHeight + dy) * aspect;
+    } else {
+      const byX = previewResize.startWidth - dx;
+      const byY = (previewResize.startImgHeight + dy) * aspect;
+      nextWidth = Math.abs(byX - previewResize.startWidth) >= Math.abs(byY - previewResize.startWidth)
+        ? byX
+        : byY;
+    }
+    applyPreviewWidth(nextWidth);
+  });
+
+  window.addEventListener('pointerup', () => {
+    if (!previewResize) return;
+    previewResize = null;
+    saveGameNow();
+  });
+
+  window.addEventListener('pointercancel', () => {
+    previewResize = null;
+  });
+
   btnPreview.addEventListener('click', () => {
     previewBox.hidden = !previewBox.hidden;
     btnPreview.classList.toggle('active', !previewBox.hidden);
+    drawPreviewGrid();
+    scheduleSave(100);
   });
+
+  btnPreviewGrid.addEventListener('click', () => {
+    state.previewGridEnabled = !state.previewGridEnabled;
+    btnPreviewGrid.classList.toggle('active', state.previewGridEnabled);
+    if (state.previewGridEnabled && previewBox.hidden) {
+      previewBox.hidden = false;
+      btnPreview.classList.add('active');
+    }
+    drawPreviewGrid();
+    scheduleSave(100);
+  });
+
+  previewImg.addEventListener('load', drawPreviewGrid);
 
   btnClosePreview.addEventListener('click', () => {
     previewBox.hidden = true;
     btnPreview.classList.remove('active');
+    scheduleSave(100);
   });
 
-  btnCenter.addEventListener('click', centerView);
+  btnCenter.addEventListener('click', () => {
+    centerView();
+    saveGameNow();
+  });
 
   btnZoomIn.addEventListener('click', () => {
     setZoomAt(state.camera.zoom * 1.2, boardContainer.clientWidth / 2, boardContainer.clientHeight / 2);
@@ -997,7 +1502,7 @@
           maxX: viewMaxX - group.x,
           maxY: viewMaxY - group.y
         },
-        (4 - (group.rot & 3)) & 3
+        -group.angleDeg
       );
       const gMinX = localViewBox.minX;
       const gMinY = localViewBox.minY;
@@ -1016,7 +1521,7 @@
       }
       if (!visiblePieces.length) continue;
 
-      const angleRad = (group.rot & 3) * (Math.PI / 2);
+      const angleRad = group.angleDeg * (Math.PI / 180);
 
       // 1. Fast drop shadow pass in consistent world down-right direction
       if (isDragged || pieceScreenSize >= 10) {
@@ -1107,7 +1612,7 @@
 
       ctx.save();
       ctx.translate(flash.group.x, flash.group.y);
-      if ((flash.group.rot & 3) !== 0) ctx.rotate((flash.group.rot & 3) * (Math.PI / 2));
+      if (flash.group.angleDeg) ctx.rotate(flash.group.angleDeg * (Math.PI / 180));
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = `rgba(110, 231, 183, ${alpha})`;
@@ -1124,7 +1629,15 @@
     ctx.restore();
   }
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      saveGameNow();
+    }
+  });
+  window.addEventListener('pagehide', saveGameNow);
   window.addEventListener('resize', resizeCanvas);
   resizeCanvas();
+  loadStoredRotationSpeed();
+  restoreSavedGame();
   requestAnimationFrame(render);
 })(window);

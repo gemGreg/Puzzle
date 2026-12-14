@@ -357,6 +357,76 @@
   };
 
   /**
+   * Strip non-serializable Path2D and circular group references for persistence.
+   */
+  PuzzleGeometry.serializePuzzle = function (puzzle) {
+    return {
+      cols: puzzle.cols,
+      rows: puzzle.rows,
+      cellW: puzzle.cellW,
+      cellH: puzzle.cellH,
+      avgCellSize: puzzle.avgCellSize,
+      boardW: puzzle.boardW,
+      boardH: puzzle.boardH,
+      pieces: puzzle.pieces.map((p) => ({
+        id: p.id,
+        r: p.r,
+        c: p.c,
+        bbox: p.bbox,
+        centerX: p.centerX,
+        centerY: p.centerY,
+        sides: p.sides.map((s) => ({
+          dir: s.dir,
+          neighborId: s.neighborId,
+          cubics: s.cubics
+        }))
+      }))
+    };
+  };
+
+  /**
+   * Rebuild Path2D instances on a deserialized puzzle object.
+   */
+  PuzzleGeometry.rehydratePuzzle = function (data) {
+    const pieces = data.pieces.map((p) => {
+      const path = new Path2D();
+      const sides = p.sides.map((s, idx) => {
+        appendCubicsToPath(path, s.cubics, idx === 0);
+        return {
+          dir: s.dir,
+          neighborId: s.neighborId,
+          cubics: s.cubics,
+          edgePath: buildEdgePath2D(s.cubics)
+        };
+      });
+      path.closePath();
+
+      return {
+        id: p.id,
+        r: p.r,
+        c: p.c,
+        path,
+        sides,
+        bbox: p.bbox,
+        centerX: p.centerX,
+        centerY: p.centerY,
+        group: null
+      };
+    });
+
+    return {
+      cols: data.cols,
+      rows: data.rows,
+      cellW: data.cellW,
+      cellH: data.cellH,
+      avgCellSize: data.avgCellSize,
+      boardW: data.boardW,
+      boardH: data.boardH,
+      pieces
+    };
+  };
+
+  /**
    * Replace sharp 90-degree outer board corners with a smooth rounded arc
    * by trimming the outer straight edges near the corner and inserting a corner curve.
    */

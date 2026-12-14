@@ -41,9 +41,15 @@
           <input id="custom-piece-count" class="custom-count-input" type="number" min="4" max="1500" step="1" value="80" title="Wpisz liczbę puzzli (4–1500)" hidden />
         </label>
 
-        <label class="checkbox-label" title="Losowo obraca puzzle co 90° i włącza obracanie (LPM + PPM)">
-          <input id="toggle-rotation" type="checkbox" />
-          <span>Obrót (90°)</span>
+        <label class="checkbox-label" title="Losowo obraca puzzle przy tworzeniu układu i włącza obracanie kółkiem myszy">
+          <input id="toggle-rotation" type="checkbox" checked />
+          <span>Obrót puzzli</span>
+        </label>
+
+        <label class="range-label" for="rotation-speed" title="Prędkość obracania puzzla kółkiem myszy">
+          <span>Prędkość obrotu:</span>
+          <input id="rotation-speed" type="range" min="5" max="30" step="5" value="10" />
+          <span id="rotation-speed-label" class="range-value">1×</span>
         </label>
 
         <button id="btn-reshuffle" class="btn btn-secondary" type="button" disabled title="Potnij ponownie z nowym losowym kształtem i rozrzuć">
@@ -61,6 +67,9 @@
         <button id="btn-preview" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj podgląd oryginału">
           Podgląd
         </button>
+        <button id="btn-preview-grid" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj siatkę pocięcia puzzli na podglądzie">
+          Siatka
+        </button>
         <button id="btn-center" class="btn btn-ghost" type="button" disabled title="Wyśrodkuj widok na puzzlach">
           Wyśrodkuj
         </button>
@@ -75,7 +84,7 @@
     <main id="board-container" class="board-container">
       <canvas id="puzzle-canvas"></canvas>
 
-      <div id="welcome-overlay" class="overlay-card">
+      <div id="welcome-overlay" class="overlay-card" hidden>
         <div class="welcome-icon" aria-hidden="true">
           <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>
@@ -85,8 +94,8 @@
         <p>Wybierz dowolny plik graficzny z dysku (JPG, PNG, WebP) lub upuść go tutaj. Gra potnie obraz na nieregularne, zaokrąglone puzzle i rozrzuci je na planszy.</p>
         <div class="welcome-options">
           <label class="checkbox-label checkbox-label-card">
-            <input id="welcome-toggle-rotation" type="checkbox" />
-            <span>Losowo obracaj puzzle (kąty co 90°)</span>
+            <input id="welcome-toggle-rotation" type="checkbox" checked />
+            <span>Losowo obracaj puzzle</span>
           </label>
         </div>
         <div class="welcome-actions">
@@ -95,9 +104,10 @@
         </div>
         <ul class="welcome-hints">
           <li><strong>Lewy przycisk myszy:</strong> przenoszenie puzzli i całych połączonych grup</li>
-          <li><strong>LPM + Prawy przycisk myszy:</strong> obrót trzymanego puzzla o 90° (w trybie obrotu)</li>
-          <li><strong>Zbliżenie i puszczenie:</strong> pasujące elementy łączą się na stałe</li>
           <li><strong>Prawy przycisk myszy:</strong> przesuwanie ekranu planszy</li>
+          <li><strong>Kółko myszy nad puzzlem:</strong> obracanie puzzla (CW / CCW)</li>
+          <li><strong>Zbliżenie i puszczenie:</strong> pasujące elementy łączą się na stałe</li>
+          <li><strong>Kółko myszy na tle:</strong> przybliżanie i oddalanie widoku</li>
         </ul>
       </div>
 
@@ -106,7 +116,13 @@
           <span>Podgląd obrazu</span>
           <button id="btn-close-preview" class="btn-close-small" type="button" aria-label="Zamknij podgląd">×</button>
         </div>
-        <img id="preview-img" alt="Podgląd układanego obrazu" />
+        <div class="preview-body">
+          <img id="preview-img" alt="Podgląd układanego obrazu" draggable="false" />
+          <canvas id="preview-grid-canvas" class="preview-grid-canvas" hidden></canvas>
+        </div>
+        <div class="preview-resize-handle preview-resize-left" data-resize="left" title="Przeciągnij, aby zmienić rozmiar"></div>
+        <div class="preview-resize-handle preview-resize-bottom" data-resize="bottom" title="Przeciągnij, aby zmienić rozmiar"></div>
+        <div class="preview-resize-handle preview-resize-corner" data-resize="corner" title="Przeciągnij, aby zmienić rozmiar"></div>
       </aside>
 
       <div id="win-banner" class="win-banner" hidden>
@@ -128,16 +144,15 @@
 
       <div class="controls-hint" id="controls-hint">
         <span><b>LPM</b> przeciągnij puzzle</span>
-        <span class="dot" id="hint-rotate-dot" hidden>•</span>
-        <span id="hint-rotate-text" hidden><b>LPM + PPM</b> obróć o 90°</span>
         <span class="dot">•</span>
         <span><b>PPM</b> przesuwaj planszę</span>
         <span class="dot">•</span>
-        <span><b>Kółko</b> przybliżenie</span>
+        <span><b>Kółko</b> <span id="hint-wheel-text">obróć puzzel / przybliż</span></span>
       </div>
     </main>
   </div>
 
+  <script defer src="js/storage.js"></script>
   <script defer src="js/geometry.js"></script>
   <script defer src="js/game.js"></script>
 </body>

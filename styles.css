@@ -202,6 +202,39 @@ html, body {
   cursor: pointer;
 }
 
+.range-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.range-label input[type="range"] {
+  width: 78px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.range-label input[type="range"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.range-value {
+  min-width: 28px;
+  text-align: right;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
 .welcome-options {
   display: flex;
   justify-content: center;
@@ -333,6 +366,7 @@ html, body {
   top: 14px;
   right: 14px;
   width: 220px;
+  min-width: 140px;
   border-radius: 12px;
   background: var(--surface);
   backdrop-filter: blur(10px);
@@ -367,12 +401,77 @@ html, body {
   color: var(--text);
 }
 
+.preview-body {
+  position: relative;
+  width: 100%;
+  background: rgba(0, 0, 0, 0.25);
+}
+
 .preview-box img {
   display: block;
   width: 100%;
-  max-height: 180px;
+  height: auto;
   object-fit: contain;
-  background: rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.preview-grid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.preview-grid-canvas[hidden] {
+  display: none !important;
+}
+
+.preview-resize-handle {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+
+.preview-resize-left {
+  top: 0;
+  left: 0;
+  width: 9px;
+  height: calc(100% - 14px);
+  cursor: ew-resize;
+}
+
+.preview-resize-bottom {
+  left: 14px;
+  bottom: 0;
+  width: calc(100% - 14px);
+  height: 9px;
+  cursor: ns-resize;
+}
+
+.preview-resize-corner {
+  left: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+
+.preview-resize-corner::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border-left: 2px solid rgba(255, 255, 255, 0.45);
+  border-bottom: 2px solid rgba(255, 255, 255, 0.45);
+  border-bottom-left-radius: 2px;
+  transition: border-color 0.15s ease;
+}
+
+.preview-box:hover .preview-resize-corner::after {
+  border-color: rgba(255, 255, 255, 0.8);
 }
 
 .win-banner {
