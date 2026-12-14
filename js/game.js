@@ -15,6 +15,11 @@
   const fileInput = document.getElementById('file-input');
 
   const selectPieceCount = document.getElementById('piece-count');
+  const customPieceCount = document.getElementById('custom-piece-count');
+  const toggleRotation = document.getElementById('toggle-rotation');
+  const welcomeToggleRotation = document.getElementById('welcome-toggle-rotation');
+  const hintRotateDot = document.getElementById('hint-rotate-dot');
+  const hintRotateText = document.getElementById('hint-rotate-text');
   const btnReshuffle = document.getElementById('btn-reshuffle');
   const btnPreview = document.getElementById('btn-preview');
   const btnCenter = document.getElementById('btn-center');
@@ -43,7 +48,8 @@
     sourceCanvas: null,      // Pre-scaled crisp offscreen canvas matching boardW x boardH * scale
     imageScale: 1,
     puzzle: null,            // Output from PuzzleGeometry.generatePuzzle
-    groups: [],              // Array of { id, x, y, zIndex, pieces }
+    rotationEnabled: false,
+    groups: [],              // Array of { id, x, y, rot, zIndex, pieces, localBounds }
     maxZ: 1,
     nextGroupId: 1,
     camera: { x: 0, y: 0, zoom: 1 },
@@ -220,27 +226,38 @@
     buildAndScatterPuzzle();
   }
 
+  function getTargetPieceCount() {
+    if (selectPieceCount.value === 'custom') {
+      const val = parseInt(customPieceCount.value, 10);
+      const clamped = Number.isFinite(val) ? Math.max(4, Math.min(1500, val)) : 80;
+      customPieceCount.value = String(clamped);
+      return clamped;
+    }
+    return parseInt(selectPieceCount.value, 10) || 80;
+  }
+
   function buildAndScatterPuzzle() {
     const img = state.sourceImage;
     if (!img) return;
 
     const rawW = img.naturalWidth || img.width;
     const rawH = img.naturalHeight || img.height;
+    const targetPieces = getTargetPieceCount();
 
-    // Normalize logical board dimensions (longer side around 720px)
-    const maxLogical = 720;
+    // Scale logical board dimensions with piece count so pieces stay comfortably sized up to 1500
+    const maxLogical = Math.min(1800, Math.max(720, Math.round(Math.sqrt(targetPieces) * 44)));
     const minLogical = 420;
     let boardW, boardH;
     if (rawW >= rawH) {
-      boardW = Math.max(minLogical, Math.min(maxLogical, rawW));
+      boardW = Math.max(minLogical, maxLogical);
       boardH = Math.round(boardW * (rawH / rawW));
     } else {
-      boardH = Math.max(minLogical, Math.min(maxLogical, rawH));
+      boardH = Math.max(minLogical, maxLogical);
       boardW = Math.round(boardH * (rawW / rawH));
     }
 
-    // Create crisp scaled source canvas (2x logical size, capped by source image size or 1800px)
-    const targetSrcScale = Math.min(2.2, Math.max(1, Math.min(1800 / boardW, 1800 / boardH)));
+    // Create crisp scaled source canvas (capped at 2400px for smooth memory & rendering)
+    const targetSrcScale = Math.min(2.2, Math.max(1, Math.min(2400 / boardW, 2400 / boardH)));
     const srcCanvas = document.createElement('canvas');
     srcCanvas.width = Math.round(boardW * targetSrcScale);
     srcCanvas.height = Math.round(boardH * targetSrcScale);
@@ -252,9 +269,9 @@
     state.sourceCanvas = srcCanvas;
     state.imageScale = targetSrcScale;
 
-    const targetPieces = parseInt(selectPieceCount.value, 10) || 24;
     const puzzle = PuzzleGeometry.generatePuzzle(boardW, boardH, targetPieces);
     state.puzzle = puzzle;
+    state.rotationEnabled = toggleRotation.checked;
     state.groups = [];
     state.maxZ = 1;
     state.nextGroupId = 1;
@@ -271,12 +288,12 @@
   }
 
   /**
-   * Randomly scatter pieces across the board in shuffled slots with random jitter
-   * so pieces start separated and well-distributed without piling up on one spot.
+   * Chaotically scatter pieces across the playfield without grid alignment,
+   * allowing organic overlaps and random piles just like a real puzzle dump.
    */
   function scatterPieces(puzzle) {
     const pieces = puzzle.pieces.slice();
-    // Fisher-Yates shuffle
+    // Fisher-Yates shuffle for random z-order stacking
     for (let i = pieces.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       const tmp = pieces[i];
@@ -284,49 +301,109 @@
       pieces[j] = tmp;
     }
 
-    const slotCols = Math.ceil(Math.sqrt(pieces.length * (puzzle.boardW / puzzle.boardH)));
-    const slotRows = Math.ceil(pieces.length / slotCols);
-    const spacingX = puzzle.cellW * 1.62;
-    const spacingY = puzzle.cellH * 1.62;
-    const totalW = slotCols * spacingX;
-    const totalH = slotRows * spacingY;
-    const originX = -totalW / 2 + spacingX / 2;
-    const originY = -totalH / 2 + spacingY / 2;
+    const spreadW = Math.max(puzzle.boardW * 1.45, puzzle.cellW * 4.2);
+    const spreadH = Math.max(puzzle.boardH * 1.45, puzzle.cellH * 4.2);
 
-    pieces.forEach((piece, idx) => {
-      const sc = idx % slotCols;
-      const sr = Math.floor(idx / slotCols);
-      const jitterX = (Math.random() - 0.5) * spacingX * 0.42;
-      const jitterY = (Math.random() - 0.5) * spacingY * 0.42;
+    // Create a few random clump centers for natural messy piles
+    const clumpCount = Math.min(7, Math.max(2, Math.round(Math.sqrt(pieces.length) * 0.45)));
+    const clumps = [];
+    for (let c = 0; c < clumpCount; c++) {
+      clumps.push({
+        x: (Math.random() - 0.5) * spreadW * 0.78,
+        y: (Math.random() - 0.5) * spreadH * 0.78
+      });
+    }
 
-      const targetCenterX = originX + sc * spacingX + jitterX;
-      const targetCenterY = originY + sr * spacingY + jitterY;
+    pieces.forEach((piece) => {
+      let targetCenterX;
+      let targetCenterY;
+
+      if (Math.random() < 0.35) {
+        // Cluster around a random pile center for realistic overlapping stacks
+        const clump = clumps[Math.floor(Math.random() * clumps.length)];
+        const angle = Math.random() * Math.PI * 2;
+        const radius = Math.sqrt(Math.random()) * Math.min(spreadW, spreadH) * 0.24;
+        targetCenterX = clump.x + Math.cos(angle) * radius;
+        targetCenterY = clump.y + Math.sin(angle) * radius;
+      } else {
+        // Free chaotic scatter across the board
+        targetCenterX = (Math.random() - 0.5) * spreadW;
+        targetCenterY = (Math.random() - 0.5) * spreadH;
+      }
+
+      const rot = state.rotationEnabled ? Math.floor(Math.random() * 4) : 0;
+      const rotatedCenter = rotateLocal(piece.centerX, piece.centerY, rot);
 
       const group = {
         id: state.nextGroupId++,
-        x: targetCenterX - piece.centerX,
-        y: targetCenterY - piece.centerY,
+        x: targetCenterX - rotatedCenter.x,
+        y: targetCenterY - rotatedCenter.y,
+        rot,
         zIndex: state.maxZ++,
-        pieces: [piece]
+        pieces: [piece],
+        localBounds: {
+          minX: piece.bbox.x,
+          minY: piece.bbox.y,
+          maxX: piece.bbox.x + piece.bbox.w,
+          maxY: piece.bbox.y + piece.bbox.h
+        }
       };
       piece.group = group;
       state.groups.push(group);
     });
   }
 
-  function getGroupWorldBounds(group) {
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < group.pieces.length; i++) {
-      const b = group.pieces[i].bbox;
-      minX = Math.min(minX, group.x + b.x);
-      minY = Math.min(minY, group.y + b.y);
-      maxX = Math.max(maxX, group.x + b.x + b.w);
-      maxY = Math.max(maxY, group.y + b.y + b.h);
+  function rotateLocal(lx, ly, rot) {
+    switch (rot & 3) {
+      case 1: return { x: -ly, y: lx };
+      case 2: return { x: -lx, y: -ly };
+      case 3: return { x: ly, y: -lx };
+      default: return { x: lx, y: ly };
     }
-    return { minX, minY, maxX, maxY };
+  }
+
+  function worldToGroupLocal(group, wx, wy) {
+    const dx = wx - group.x;
+    const dy = wy - group.y;
+    switch (group.rot & 3) {
+      case 1: return { x: dy, y: -dx };
+      case 2: return { x: -dx, y: -dy };
+      case 3: return { x: -dy, y: dx };
+      default: return { x: dx, y: dy };
+    }
+  }
+
+  function getRotatedBounds(lb, rot) {
+    switch (rot & 3) {
+      case 1: return { minX: -lb.maxY, minY: lb.minX, maxX: -lb.minY, maxY: lb.maxX };
+      case 2: return { minX: -lb.maxX, minY: -lb.maxY, maxX: -lb.minX, maxY: -lb.minY };
+      case 3: return { minX: lb.minY, minY: -lb.maxX, maxX: lb.maxY, maxY: -lb.minX };
+      default: return { minX: lb.minX, minY: lb.minY, maxX: lb.maxX, maxY: lb.maxY };
+    }
+  }
+
+  function getGroupWorldBounds(group) {
+    const rb = getRotatedBounds(group.localBounds, group.rot);
+    return {
+      minX: group.x + rb.minX,
+      minY: group.y + rb.minY,
+      maxX: group.x + rb.maxX,
+      maxY: group.y + rb.maxY
+    };
+  }
+
+  function rotateGroupAroundWorldPoint(group, pivotWx, pivotWy) {
+    const localPivot = worldToGroupLocal(group, pivotWx, pivotWy);
+    const nextRot = (group.rot + 1) & 3;
+    const rotated = rotateLocal(localPivot.x, localPivot.y, nextRot);
+    group.rot = nextRot;
+    group.x = pivotWx - rotated.x;
+    group.y = pivotWy - rotated.y;
+    if (state.dragGroup === group) {
+      state.dragOffset.x = pivotWx - group.x;
+      state.dragOffset.y = pivotWy - group.y;
+    }
+    state.needsRender = true;
   }
 
   function centerView() {
@@ -352,7 +429,7 @@
 
     const zoom = Math.min(
       1.25,
-      Math.max(0.2, Math.min((viewW - padding * 2) / worldW, (viewH - padding * 2) / worldH))
+      Math.max(0.06, Math.min((viewW - padding * 2) / worldW, (viewH - padding * 2) / worldH))
     );
 
     const worldCenterX = (minX + maxX) / 2;
@@ -367,7 +444,7 @@
   }
 
   function setZoomAt(newZoom, screenX, screenY) {
-    const clamped = Math.min(3.2, Math.max(0.18, newZoom));
+    const clamped = Math.min(6.0, Math.max(0.06, newZoom));
     const worldX = (screenX - state.camera.x) / state.camera.zoom;
     const worldY = (screenY - state.camera.y) / state.camera.zoom;
 
@@ -402,16 +479,24 @@
    * Uses identity transform on ctx so Path2D matches local board coordinates directly.
    */
   function findTopGroupAtWorld(wx, wy) {
-    const sorted = state.groups.slice().sort((a, b) => a.zIndex - b.zIndex);
-
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     let found = null;
 
-    for (let i = sorted.length - 1; i >= 0; i--) {
-      const g = sorted[i];
-      const lx = wx - g.x;
-      const ly = wy - g.y;
+    // state.groups is kept sorted ascending by z-order (last element is on top)
+    for (let i = state.groups.length - 1; i >= 0; i--) {
+      const g = state.groups[i];
+      const local = worldToGroupLocal(g, wx, wy);
+      const lx = local.x;
+      const ly = local.y;
+      if (
+        lx < g.localBounds.minX ||
+        lx > g.localBounds.maxX ||
+        ly < g.localBounds.minY ||
+        ly > g.localBounds.maxY
+      ) {
+        continue;
+      }
       for (let j = 0; j < g.pieces.length; j++) {
         const p = g.pieces[j];
         if (
@@ -434,6 +519,11 @@
 
   function bringGroupToFront(group) {
     group.zIndex = ++state.maxZ;
+    const idx = state.groups.indexOf(group);
+    if (idx !== -1 && idx !== state.groups.length - 1) {
+      state.groups.splice(idx, 1);
+      state.groups.push(group);
+    }
   }
 
   /**
@@ -443,7 +533,7 @@
   function trySnapAndMerge(dragGroup) {
     if (!state.puzzle) return;
     const piecesById = state.puzzle.pieces;
-    const snapThreshold = Math.max(20, state.puzzle.avgCellSize * 0.28);
+    const snapThreshold = Math.max(10, Math.min(28, state.puzzle.avgCellSize * 0.30));
 
     // Find closest unmerged matching neighbor group
     let bestTarget = null;
@@ -457,6 +547,7 @@
         const neighbor = piecesById[nid];
         const neighborGroup = neighbor.group;
         if (!neighborGroup || neighborGroup === dragGroup) continue;
+        if (neighborGroup.rot !== dragGroup.rot) continue;
 
         const dist = Math.hypot(neighborGroup.x - dragGroup.x, neighborGroup.y - dragGroup.y);
         if (dist <= snapThreshold && dist < bestDist) {
@@ -490,6 +581,10 @@
         p.group = target;
         target.pieces.push(p);
       }
+      target.localBounds.minX = Math.min(target.localBounds.minX, source.localBounds.minX);
+      target.localBounds.minY = Math.min(target.localBounds.minY, source.localBounds.minY);
+      target.localBounds.maxX = Math.max(target.localBounds.maxX, source.localBounds.maxX);
+      target.localBounds.maxY = Math.max(target.localBounds.maxY, source.localBounds.maxY);
       const idx = state.groups.indexOf(source);
       if (idx !== -1) state.groups.splice(idx, 1);
     };
@@ -507,6 +602,7 @@
           if (nid < 0) continue;
           const otherGroup = piecesById[nid].group;
           if (!otherGroup || otherGroup === bestTarget) continue;
+          if (otherGroup.rot !== bestTarget.rot) continue;
 
           const dist = Math.hypot(otherGroup.x - bestTarget.x, otherGroup.y - bestTarget.y);
           if (dist <= snapThreshold) {
@@ -596,13 +692,20 @@
     e.preventDefault();
   });
 
+  window.addEventListener('contextmenu', (e) => {
+    if (state.dragGroup || state.isPanning) {
+      e.preventDefault();
+    }
+  });
+
   canvas.addEventListener('pointerdown', (e) => {
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
 
-    // Right button (2) or Middle button (1): Pan the board
+    // Right button (2) or Middle button (1): Pan the board (unless holding a piece with LPM)
     if (e.button === 2 || e.button === 1) {
       e.preventDefault();
+      if (state.dragGroup) return;
       state.isPanning = true;
       state.panButton = e.button;
       state.panLast = pos;
@@ -626,6 +729,17 @@
         try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         state.needsRender = true;
       }
+    }
+  });
+
+  // Chorded mouse click: while holding LPM (dragGroup active), clicking RMB rotates by 90 deg
+  canvas.addEventListener('mousedown', (e) => {
+    if (!state.puzzle || !state.rotationEnabled) return;
+    if (e.button === 2 && state.dragGroup) {
+      e.preventDefault();
+      const pos = getCanvasCoords(e);
+      const world = screenToWorld(pos.x, pos.y);
+      rotateGroupAroundWorldPoint(state.dragGroup, world.x, world.y);
     }
   });
 
@@ -731,8 +845,39 @@
     if (file) loadFile(file);
   });
 
-  selectPieceCount.addEventListener('change', () => {
+  function syncRotationSetting(enabled) {
+    state.rotationEnabled = enabled;
+    toggleRotation.checked = enabled;
+    welcomeToggleRotation.checked = enabled;
+    hintRotateDot.hidden = !enabled;
+    hintRotateText.hidden = !enabled;
+  }
+
+  toggleRotation.addEventListener('change', () => {
+    syncRotationSetting(toggleRotation.checked);
     if (state.sourceImage) {
+      buildAndScatterPuzzle();
+    }
+  });
+
+  welcomeToggleRotation.addEventListener('change', () => {
+    syncRotationSetting(welcomeToggleRotation.checked);
+  });
+
+  selectPieceCount.addEventListener('change', () => {
+    const isCustom = selectPieceCount.value === 'custom';
+    customPieceCount.hidden = !isCustom;
+    if (isCustom) {
+      customPieceCount.focus();
+      customPieceCount.select();
+    }
+    if (state.sourceImage) {
+      buildAndScatterPuzzle();
+    }
+  });
+
+  customPieceCount.addEventListener('change', () => {
+    if (state.sourceImage && selectPieceCount.value === 'custom') {
       buildAndScatterPuzzle();
     }
   });
@@ -816,38 +961,88 @@
     ctx.translate(state.camera.x, state.camera.y);
     ctx.scale(state.camera.zoom, state.camera.zoom);
 
-    const sortedGroups = state.groups.slice().sort((a, b) => a.zIndex - b.zIndex);
+    const invZoom = 1 / state.camera.zoom;
+    const viewPad = 24 * invZoom;
+    const viewMinX = -state.camera.x * invZoom - viewPad;
+    const viewMinY = -state.camera.y * invZoom - viewPad;
+    const viewMaxX = (viewW - state.camera.x) * invZoom + viewPad;
+    const viewMaxY = (viewH - state.camera.y) * invZoom + viewPad;
+
     const srcScale = state.imageScale;
     const srcW = state.sourceCanvas.width;
     const srcH = state.sourceCanvas.height;
     const piecesById = state.puzzle.pieces;
-    const invZoom = 1 / state.camera.zoom;
+    const pieceScreenSize = state.puzzle.avgCellSize * state.camera.zoom;
+    const detailedEdges = pieceScreenSize >= 20;
+    const showInternalSeams = pieceScreenSize >= 12;
 
-    for (let gi = 0; gi < sortedGroups.length; gi++) {
-      const group = sortedGroups[gi];
+    for (let gi = 0; gi < state.groups.length; gi++) {
+      const group = state.groups[gi];
+      const wb = getGroupWorldBounds(group);
+      if (
+        wb.maxX < viewMinX ||
+        wb.minX > viewMaxX ||
+        wb.maxY < viewMinY ||
+        wb.minY > viewMaxY
+      ) {
+        continue;
+      }
+
       const isDragged = group === state.dragGroup;
+      // Map viewport world AABB into group-local bounds for fast piece culling
+      const localViewBox = getRotatedBounds(
+        {
+          minX: viewMinX - group.x,
+          minY: viewMinY - group.y,
+          maxX: viewMaxX - group.x,
+          maxY: viewMaxY - group.y
+        },
+        (4 - (group.rot & 3)) & 3
+      );
+      const gMinX = localViewBox.minX;
+      const gMinY = localViewBox.minY;
+      const gMaxX = localViewBox.maxX;
+      const gMaxY = localViewBox.maxY;
+
+      // Collect only pieces visible inside the viewport
+      const visiblePieces = [];
+      for (let pi = 0; pi < group.pieces.length; pi++) {
+        const piece = group.pieces[pi];
+        const b = piece.bbox;
+        if (b.x + b.w < gMinX || b.x > gMaxX || b.y + b.h < gMinY || b.y > gMaxY) {
+          continue;
+        }
+        visiblePieces.push(piece);
+      }
+      if (!visiblePieces.length) continue;
+
+      const angleRad = (group.rot & 3) * (Math.PI / 2);
+
+      // 1. Fast drop shadow pass in consistent world down-right direction
+      if (isDragged || pieceScreenSize >= 10) {
+        const shadowDx = isDragged ? 6 : 2.2;
+        const shadowDy = isDragged ? 10 : 3.4;
+        ctx.save();
+        ctx.translate(group.x + shadowDx, group.y + shadowDy);
+        if (angleRad !== 0) ctx.rotate(angleRad);
+        ctx.fillStyle = isDragged ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.25)';
+        for (let pi = 0; pi < visiblePieces.length; pi++) {
+          ctx.fill(visiblePieces[pi].path);
+        }
+        ctx.restore();
+      }
 
       ctx.save();
       ctx.translate(group.x, group.y);
-
-      // 1. Fast drop shadow pass (elevated for dragged group)
-      const shadowDx = isDragged ? 6 : 2.2;
-      const shadowDy = isDragged ? 10 : 3.4;
-      ctx.save();
-      ctx.translate(shadowDx, shadowDy);
-      ctx.fillStyle = isDragged ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.25)';
-      for (let pi = 0; pi < group.pieces.length; pi++) {
-        ctx.fill(group.pieces[pi].path);
-      }
-      ctx.restore();
+      if (angleRad !== 0) ctx.rotate(angleRad);
 
       // 2. Clipped image fill pass
-      for (let pi = 0; pi < group.pieces.length; pi++) {
-        const piece = group.pieces[pi];
+      for (let pi = 0; pi < visiblePieces.length; pi++) {
+        const piece = visiblePieces[pi];
         ctx.save();
         ctx.clip(piece.path);
 
-        // Expand blit rect slightly by 1px to avoid subpixel edge gaps
+        // Expand blit rect slightly by 1.5px to avoid subpixel edge gaps
         const pad = 1.5;
         const bx = Math.max(0, piece.bbox.x - pad);
         const by = Math.max(0, piece.bbox.y - pad);
@@ -867,29 +1062,28 @@
         ctx.restore();
       }
 
-      // 3. Edge outlines & bevels:
-      //    - Connected internal edges get a barely-there seam so merged groups look unified
-      //    - Unconnected outer edges of the group get a crisp dark outline + inner light highlight
+      // 3. Edge outlines & bevels
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      for (let pi = 0; pi < group.pieces.length; pi++) {
-        const piece = group.pieces[pi];
+      for (let pi = 0; pi < visiblePieces.length; pi++) {
+        const piece = visiblePieces[pi];
         for (let s = 0; s < piece.sides.length; s++) {
           const side = piece.sides[s];
           const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
 
           if (isConnected) {
-            // Draw ultra-subtle internal seam only once (from lower piece id)
-            if (piece.id < side.neighborId) {
+            if (showInternalSeams && piece.id < side.neighborId) {
               ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
               ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
               ctx.stroke(side.edgePath);
             }
           } else {
-            ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
-            ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
-            ctx.stroke(side.edgePath);
+            if (detailedEdges || isDragged) {
+              ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+              ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+              ctx.stroke(side.edgePath);
+            }
 
             ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
             ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
@@ -913,6 +1107,7 @@
 
       ctx.save();
       ctx.translate(flash.group.x, flash.group.y);
+      if ((flash.group.rot & 3) !== 0) ctx.rotate((flash.group.rot & 3) * (Math.PI / 2));
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = `rgba(110, 231, 183, ${alpha})`;
