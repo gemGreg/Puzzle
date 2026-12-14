@@ -17,12 +17,11 @@
 
   const selectPieceCount = document.getElementById('piece-count');
   const customPieceCount = document.getElementById('custom-piece-count');
-  const toggleRotation = document.getElementById('toggle-rotation');
   const welcomeToggleRotation = document.getElementById('welcome-toggle-rotation');
   const rotationSpeedInput = document.getElementById('rotation-speed');
   const rotationSpeedLabel = document.getElementById('rotation-speed-label');
   const hintWheelText = document.getElementById('hint-wheel-text');
-  const btnReshuffle = document.getElementById('btn-reshuffle');
+  const btnNewGame = document.getElementById('btn-new-game');
   const btnPreview = document.getElementById('btn-preview');
   const btnPreviewGrid = document.getElementById('btn-preview-grid');
   const btnCenter = document.getElementById('btn-center');
@@ -44,6 +43,9 @@
   const winDetails = document.getElementById('win-details');
   const btnWinAgain = document.getElementById('btn-win-again');
   const btnWinDismiss = document.getElementById('btn-win-dismiss');
+  const confirmModal = document.getElementById('confirm-modal');
+  const btnConfirmCancel = document.getElementById('btn-confirm-cancel');
+  const btnConfirmNewGame = document.getElementById('btn-confirm-new-game');
   const dropOverlay = document.getElementById('drop-overlay');
 
   const ROTATION_STEP_DEG = 5;
@@ -247,7 +249,7 @@
     winBanner.hidden = true;
     statsPanel.hidden = false;
 
-    btnReshuffle.disabled = false;
+    btnNewGame.disabled = false;
     btnPreview.disabled = false;
     btnPreviewGrid.disabled = false;
     btnCenter.disabled = false;
@@ -298,7 +300,7 @@
     const puzzle = PuzzleGeometry.generatePuzzle(boardW, boardH, targetPieces);
     state.puzzle = puzzle;
     state.serializedPuzzle = PuzzleGeometry.serializePuzzle(puzzle);
-    state.rotationEnabled = toggleRotation.checked;
+    state.rotationEnabled = welcomeToggleRotation.checked;
     state.groups = [];
     state.maxZ = 1;
     state.nextGroupId = 1;
@@ -916,7 +918,7 @@
         previewImg.src = saved.imageDataUrl;
         welcomeOverlay.hidden = true;
         statsPanel.hidden = false;
-        btnReshuffle.disabled = false;
+        btnNewGame.disabled = false;
         btnPreview.disabled = false;
         btnPreviewGrid.disabled = false;
         btnCenter.disabled = false;
@@ -1182,7 +1184,6 @@
 
   function syncRotationSetting(enabled) {
     state.rotationEnabled = enabled;
-    toggleRotation.checked = enabled;
     welcomeToggleRotation.checked = enabled;
     hintWheelText.textContent = enabled ? 'obróć puzzel / przybliż' : 'przybliżenie';
     rotationSpeedInput.disabled = !enabled;
@@ -1197,39 +1198,75 @@
     saveGameNow();
   });
 
-  function applyRotationModeToExistingGroups(enabled) {
-    if (!state.puzzle || !state.groups.length) return;
-    for (let i = 0; i < state.groups.length; i++) {
-      const group = state.groups[i];
-      const lb = group.localBounds;
-      const localCenterX = (lb.minX + lb.maxX) / 2;
-      const localCenterY = (lb.minY + lb.maxY) / 2;
-      const worldCenter = localToWorld(group, localCenterX, localCenterY);
-      const targetAngle = enabled
-        ? Math.floor(Math.random() * (360 / ROTATION_STEP_DEG)) * ROTATION_STEP_DEG
-        : 0;
-      rotateGroupAroundWorldPoint(
-        group,
-        worldCenter.x,
-        worldCenter.y,
-        targetAngle - group.angleDeg,
-        false
-      );
-    }
-    state.needsRender = true;
-    saveGameNow();
-  }
-
-  toggleRotation.addEventListener('change', () => {
-    syncRotationSetting(toggleRotation.checked);
-    if (state.puzzle) {
-      applyRotationModeToExistingGroups(toggleRotation.checked);
-    }
-  });
-
   welcomeToggleRotation.addEventListener('change', () => {
     syncRotationSetting(welcomeToggleRotation.checked);
   });
+
+  function resetToWelcomeScreen() {
+    stopTimer();
+    if (saveTimeoutId) {
+      clearTimeout(saveTimeoutId);
+      saveTimeoutId = null;
+    }
+
+    state.sourceImage = null;
+    state.imageDataUrl = null;
+    state.sourceCanvas = null;
+    state.puzzle = null;
+    state.serializedPuzzle = null;
+    state.groups = [];
+    state.dragGroup = null;
+    state.isPanning = false;
+    state.panButton = -1;
+    state.snapFlashes = [];
+    state.solved = false;
+    state.previewGridEnabled = false;
+
+    statsPanel.hidden = true;
+    previewBox.hidden = true;
+    winBanner.hidden = true;
+    confirmModal.hidden = true;
+    previewGridCanvas.hidden = true;
+
+    btnPreview.classList.remove('active');
+    btnPreviewGrid.classList.remove('active');
+    btnNewGame.disabled = true;
+    btnPreview.disabled = true;
+    btnPreviewGrid.disabled = true;
+    btnCenter.disabled = true;
+    btnZoomIn.disabled = true;
+    btnZoomOut.disabled = true;
+
+    welcomeOverlay.hidden = false;
+    if (PuzzleStorage) {
+      PuzzleStorage.clear();
+    }
+    state.needsRender = true;
+  }
+
+  btnNewGame.addEventListener('click', () => {
+    if (!state.puzzle) return;
+    confirmModal.hidden = false;
+    btnConfirmCancel.focus();
+  });
+
+  btnConfirmCancel.addEventListener('click', () => {
+    confirmModal.hidden = true;
+  });
+
+  confirmModal.addEventListener('click', (e) => {
+    if (e.target === confirmModal) {
+      confirmModal.hidden = true;
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !confirmModal.hidden) {
+      confirmModal.hidden = true;
+    }
+  });
+
+  btnConfirmNewGame.addEventListener('click', resetToWelcomeScreen);
 
   selectPieceCount.addEventListener('change', () => {
     const isCustom = selectPieceCount.value === 'custom';
@@ -1245,12 +1282,6 @@
 
   customPieceCount.addEventListener('change', () => {
     if (state.sourceImage && selectPieceCount.value === 'custom') {
-      buildAndScatterPuzzle();
-    }
-  });
-
-  btnReshuffle.addEventListener('click', () => {
-    if (state.sourceImage) {
       buildAndScatterPuzzle();
     }
   });

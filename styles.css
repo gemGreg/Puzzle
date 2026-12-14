@@ -519,6 +519,57 @@ html, body {
   gap: 8px;
 }
 
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 12, 18, 0.65);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 30;
+}
+
+.modal-backdrop[hidden] {
+  display: none !important;
+}
+
+.modal-card {
+  width: min(380px, calc(100% - 32px));
+  padding: 24px 22px;
+  border-radius: 16px;
+  background: rgba(28, 33, 45, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+.modal-card h2 {
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
+.modal-card p {
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-bottom: 20px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+.btn-danger {
+  background: #dc4c5b;
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #c73e4c;
+}
+
 .drop-overlay {
   position: absolute;
   inset: 12px;

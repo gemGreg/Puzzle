@@ -41,19 +41,14 @@
           <input id="custom-piece-count" class="custom-count-input" type="number" min="4" max="1500" step="1" value="80" title="Wpisz liczbę puzzli (4–1500)" hidden />
         </label>
 
-        <label class="checkbox-label" title="Losowo obraca puzzle przy tworzeniu układu i włącza obracanie kółkiem myszy">
-          <input id="toggle-rotation" type="checkbox" checked />
-          <span>Obrót puzzli</span>
-        </label>
-
         <label class="range-label" for="rotation-speed" title="Prędkość obracania puzzla kółkiem myszy">
           <span>Prędkość obrotu:</span>
           <input id="rotation-speed" type="range" min="5" max="30" step="5" value="10" />
           <span id="rotation-speed-label" class="range-value">1×</span>
         </label>
 
-        <button id="btn-reshuffle" class="btn btn-secondary" type="button" disabled title="Potnij ponownie z nowym losowym kształtem i rozrzuć">
-          Nowy układ
+        <button id="btn-new-game" class="btn btn-secondary" type="button" disabled title="Zakończ aktualną grę i wróć do ekranu startowego">
+          Nowa gra
         </button>
       </div>
 
@@ -134,6 +129,17 @@
             <button id="btn-win-again" class="btn btn-primary" type="button">Zagraj ponownie</button>
             <button id="btn-win-choose" class="btn btn-secondary" type="button">Wybierz obraz...</button>
             <button id="btn-win-dismiss" class="btn btn-ghost" type="button">Zobacz układankę</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="confirm-modal" class="modal-backdrop" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+          <h2 id="confirm-title">Zakończyć aktualną grę?</h2>
+          <p>Czy na pewno chcesz zakończyć aktualną grę?</p>
+          <div class="modal-actions">
+            <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">Anuluj</button>
+            <button id="btn-confirm-new-game" class="btn btn-danger" type="button">Tak, zakończ</button>
           </div>
         </div>
       </div>
