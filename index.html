@@ -10,21 +10,7 @@
   <div id="app">
     <header class="toolbar" role="toolbar" aria-label="Sterowanie grą">
       <div class="toolbar-group">
-        <button id="btn-choose-image" class="btn btn-primary" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-            <circle cx="8.5" cy="8.5" r="1.5"></circle>
-            <polyline points="21 15 16 10 5 21"></polyline>
-          </svg>
-          <span>Wybierz obraz...</span>
-        </button>
         <input id="file-input" type="file" accept="image/*" hidden />
-
-        <label class="range-label" for="rotation-speed" title="Prędkość obracania puzzla kółkiem myszy">
-          <span>Prędkość obrotu:</span>
-          <input id="rotation-speed" type="range" min="5" max="30" step="5" value="10" />
-          <span id="rotation-speed-label" class="range-value">1×</span>
-        </label>
 
         <button id="btn-new-game" class="btn btn-secondary" type="button" disabled title="Zakończ aktualną grę i wróć do ekranu startowego">
           Nowa gra
@@ -52,6 +38,12 @@
           <span id="zoom-label" class="zoom-label">100%</span>
           <button id="btn-zoom-in" class="btn btn-icon" type="button" disabled aria-label="Przybliż">+</button>
         </div>
+        <button id="btn-options" class="btn btn-icon" type="button" title="Opcje" aria-label="Opcje">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -100,11 +92,58 @@
           <button id="btn-cancel-setup" class="btn btn-ghost btn-lg" type="button" hidden>Wróć do gry</button>
         </div>
         <ul class="welcome-hints">
-          <li><strong>Lewy przycisk myszy:</strong> przenoszenie puzzli i całych połączonych grup</li>
-          <li><strong>Prawy przycisk myszy:</strong> przesuwanie ekranu planszy</li>
-          <li><strong>Kółko myszy nad puzzlem:</strong> obracanie puzzla (CW / CCW)</li>
-          <li><strong>Zbliżenie i puszczenie:</strong> pasujące elementy łączą się na stałe</li>
-          <li><strong>Kółko myszy na tle:</strong> przybliżanie i oddalanie widoku</li>
+          <li>
+            <span class="hint-icon" title="Lewy przycisk myszy" aria-label="Lewy przycisk myszy">
+              <svg width="24" height="29" viewBox="0 0 28 34" fill="none" aria-hidden="true">
+                <path d="M14 2C8.5 2 5 5.8 5 11.5V22.5C5 28 8.8 32 14 32C19.2 32 23 28 23 22.5V11.5C23 5.8 19.5 2 14 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
+                <path d="M14 2.4C8.9 2.5 5.4 6.1 5.4 11.5V14H14V2.4Z" fill="#4f7cff"/>
+                <path d="M5.4 14H22.6M14 2.4V14" stroke="rgba(226,232,240,0.45)" stroke-width="1.3"/>
+                <rect x="12.1" y="5.2" width="3.8" height="6.8" rx="1.9" fill="#182032" stroke="rgba(226,232,240,0.6)" stroke-width="1.1"/>
+              </svg>
+            </span>
+            <span class="hint-text">Przenoszenie puzzli i całych połączonych grup</span>
+          </li>
+          <li>
+            <span class="hint-icon" title="Prawy przycisk myszy" aria-label="Prawy przycisk myszy">
+              <svg width="24" height="29" viewBox="0 0 28 34" fill="none" aria-hidden="true">
+                <path d="M14 2C8.5 2 5 5.8 5 11.5V22.5C5 28 8.8 32 14 32C19.2 32 23 28 23 22.5V11.5C23 5.8 19.5 2 14 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
+                <path d="M14 2.4C19.1 2.5 22.6 6.1 22.6 11.5V14H14V2.4Z" fill="#4f7cff"/>
+                <path d="M5.4 14H22.6M14 2.4V14" stroke="rgba(226,232,240,0.45)" stroke-width="1.3"/>
+                <rect x="12.1" y="5.2" width="3.8" height="6.8" rx="1.9" fill="#182032" stroke="rgba(226,232,240,0.6)" stroke-width="1.1"/>
+              </svg>
+            </span>
+            <span class="hint-text">Przesuwanie ekranu planszy</span>
+          </li>
+          <li>
+            <span class="hint-icon" title="Kółko myszy" aria-label="Kółko myszy">
+              <svg width="28" height="29" viewBox="0 0 32 34" fill="none" aria-hidden="true">
+                <path d="M13 2C7.5 2 4 5.8 4 11.5V22.5C4 28 7.8 32 13 32C18.2 32 22 28 22 22.5V11.5C22 5.8 18.5 2 13 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
+                <path d="M4.4 14H21.6M13 2.4V14" stroke="rgba(226,232,240,0.35)" stroke-width="1.2"/>
+                <rect x="10.9" y="4.8" width="4.2" height="7.6" rx="2.1" fill="#4f7cff" stroke="#bfdbfe" stroke-width="1.2"/>
+                <path d="M25.5 7.5L27.5 5.2L29.5 7.5M25.5 11.2L27.5 13.5L29.5 11.2" stroke="#93c5fd" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span class="hint-text"><strong>Nad puzzlem:</strong> obracanie elementu (CW / CCW)</span>
+          </li>
+          <li>
+            <span class="hint-icon" title="Łączenie puzzli" aria-label="Łączenie puzzli">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M10 6H6a2 2 0 0 0-2 2v4a2 2 0 0 1 2 2 2 2 0 0 1-2 2v2a2 2 0 0 0 2 2h4v-2a2 2 0 1 1 4 0v2h4a2 2 0 0 0 2-2v-4h-2a2 2 0 1 1 0-4h2V8a2 2 0 0 0-2-2h-4a2 2 0 1 0-4 0Z" fill="rgba(52,211,153,0.18)" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span class="hint-text"><strong>Zbliżenie i puszczenie:</strong> pasujące elementy łączą się na stałe</span>
+          </li>
+          <li>
+            <span class="hint-icon" title="Kółko myszy" aria-label="Kółko myszy">
+              <svg width="28" height="29" viewBox="0 0 32 34" fill="none" aria-hidden="true">
+                <path d="M13 2C7.5 2 4 5.8 4 11.5V22.5C4 28 7.8 32 13 32C18.2 32 22 28 22 22.5V11.5C22 5.8 18.5 2 13 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
+                <path d="M4.4 14H21.6M13 2.4V14" stroke="rgba(226,232,240,0.35)" stroke-width="1.2"/>
+                <rect x="10.9" y="4.8" width="4.2" height="7.6" rx="2.1" fill="#4f7cff" stroke="#bfdbfe" stroke-width="1.2"/>
+                <path d="M25.5 7.5L27.5 5.2L29.5 7.5M25.5 11.2L27.5 13.5L29.5 11.2" stroke="#93c5fd" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span class="hint-text"><strong>Na tle:</strong> przybliżanie i oddalanie widoku</span>
+          </li>
         </ul>
       </div>
 
@@ -143,6 +182,43 @@
           <div class="modal-actions">
             <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">Anuluj</button>
             <button id="btn-confirm-new-game" class="btn btn-danger" type="button">Tak, zakończ</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="options-modal" class="modal-backdrop" hidden>
+        <div class="modal-card modal-card-options" role="dialog" aria-modal="true" aria-labelledby="options-title">
+          <div class="modal-header">
+            <h2 id="options-title">Opcje</h2>
+            <button id="btn-options-close" class="btn-close-small" type="button" aria-label="Zamknij opcje">×</button>
+          </div>
+          <div class="options-list">
+            <div class="option-group">
+              <label class="checkbox-label option-checkbox" for="opt-lock-large-upright">
+                <input id="opt-lock-large-upright" type="checkbox" checked />
+                <span>Nie obracaj dużych ułożonych elementów</span>
+              </label>
+              <label class="option-subrow" id="opt-large-lock-row" for="opt-large-lock-min">
+                <span>Od ilu elementów blokować obrót:</span>
+                <input id="opt-large-lock-min" class="custom-count-input" type="number" min="2" max="1500" step="1" value="5" />
+              </label>
+            </div>
+
+            <label class="checkbox-label option-checkbox" for="opt-wheel-zoom">
+              <input id="opt-wheel-zoom" type="checkbox" checked />
+              <span>Przybliżanie i oddalanie ekranu kółkiem myszy</span>
+            </label>
+
+            <label class="range-label option-range" for="rotation-speed" title="Czułość obracania puzzli kółkiem myszy">
+              <span>Czułość obracania puzzli:</span>
+              <span class="option-range-controls">
+                <input id="rotation-speed" type="range" min="5" max="40" step="5" value="20" />
+                <span id="rotation-speed-label" class="range-value">1×</span>
+              </span>
+            </label>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-options-done" class="btn btn-primary" type="button">Gotowe</button>
           </div>
         </div>
       </div>

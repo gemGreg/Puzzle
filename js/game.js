@@ -9,7 +9,6 @@
   const ctx = canvas.getContext('2d');
   const boardContainer = document.getElementById('board-container');
 
-  const btnChooseImage = document.getElementById('btn-choose-image');
   const btnWelcomeChoose = document.getElementById('btn-welcome-choose');
   const btnStartGame = document.getElementById('btn-start-game');
   const btnCancelSetup = document.getElementById('btn-cancel-setup');
@@ -50,13 +49,26 @@
   const confirmModal = document.getElementById('confirm-modal');
   const btnConfirmCancel = document.getElementById('btn-confirm-cancel');
   const btnConfirmNewGame = document.getElementById('btn-confirm-new-game');
+  const btnOptions = document.getElementById('btn-options');
+  const optionsModal = document.getElementById('options-modal');
+  const btnOptionsClose = document.getElementById('btn-options-close');
+  const btnOptionsDone = document.getElementById('btn-options-done');
+  const optLockLargeUpright = document.getElementById('opt-lock-large-upright');
+  const optLargeLockRow = document.getElementById('opt-large-lock-row');
+  const optLargeLockMin = document.getElementById('opt-large-lock-min');
+  const optWheelZoom = document.getElementById('opt-wheel-zoom');
   const dropOverlay = document.getElementById('drop-overlay');
 
   const ROTATION_STEP_DEG = 5;
-  const DEFAULT_ROTATION_SPEED_DEG = 10;
+  const DEFAULT_ROTATION_SPEED_DEG = 20;
   const ANGLE_SNAP_TOLERANCE_DEG = 15;
   const PIECE_ROTATE_ZOOM_COOLDOWN_MS = 1000;
-  const ROTATION_SPEED_STORAGE_KEY = 'puzzle_rotation_speed_deg';
+  const SNAP_ROTATE_COOLDOWN_MS = 1000;
+  const DEFAULT_LARGE_LOCK_MIN_PIECES = 5;
+  const ROTATION_SPEED_STORAGE_KEY = 'puzzle_rotation_speed_deg_v2';
+  const LARGE_LOCK_ENABLED_STORAGE_KEY = 'puzzle_large_lock_enabled';
+  const LARGE_LOCK_MIN_STORAGE_KEY = 'puzzle_large_lock_min_pieces';
+  const WHEEL_ZOOM_STORAGE_KEY = 'puzzle_wheel_zoom_enabled';
 
   // Game State
   const state = {
@@ -68,6 +80,9 @@
     serializedPuzzle: null,  // Cached JSON-safe puzzle geometry for fast saving
     rotationEnabled: true,
     rotationSpeedDeg: DEFAULT_ROTATION_SPEED_DEG,
+    lockLargeUpright: true,
+    largeLockMinPieces: DEFAULT_LARGE_LOCK_MIN_PIECES,
+    wheelZoomEnabled: true,
     groups: [],              // Array of { id, x, y, angleDeg, zIndex, pieces, localBounds }
     maxZ: 1,
     nextGroupId: 1,
@@ -78,6 +93,7 @@
     panButton: -1,
     panLast: { x: 0, y: 0 },
     lastPieceRotateWheelAt: -Infinity,
+    lastSnapMergeAt: -Infinity,
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
     startTime: 0,
     elapsedSeconds: 0,
@@ -548,6 +564,15 @@
     return diff > 180 ? 360 - diff : diff;
   }
 
+  function isLargeUprightGroup(group) {
+    if (!state.lockLargeUpright) return false;
+    return Boolean(
+      group &&
+      group.pieces.length >= state.largeLockMinPieces &&
+      angularDistanceDeg(group.angleDeg, 0) < 0.01
+    );
+  }
+
   function rotateLocal(lx, ly, angleDeg) {
     const rad = angleDeg * (Math.PI / 180);
     const c = Math.cos(rad);
@@ -981,7 +1006,7 @@
         previewHeight: state.previewHeight,
         previewCustomSized: state.previewCustomSized,
         previewGridOpen: state.previewGridEnabled,
-        rotationSpeedDeg: state.rotationSpeedDeg
+        rotationSpeedDegV2: state.rotationSpeedDeg
       }
     };
 
@@ -1029,13 +1054,13 @@
             state.previewGridEnabled = Boolean(saved.settings.previewGridOpen);
             btnPreviewGrid.classList.toggle('active', state.previewGridEnabled);
             previewGridCanvas.hidden = !state.previewGridEnabled;
-            if (saved.settings.rotationSpeedDeg !== undefined) {
+            if (saved.settings.rotationSpeedDegV2 !== undefined) {
               try {
                 if (localStorage.getItem(ROTATION_SPEED_STORAGE_KEY) === null) {
-                  applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
+                  applyRotationSpeed(saved.settings.rotationSpeedDegV2, false);
                 }
               } catch (_) {
-                applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
+                applyRotationSpeed(saved.settings.rotationSpeedDegV2, false);
               }
             }
           } else {
@@ -1274,18 +1299,24 @@
     if (!state.puzzle || e.deltaY === 0) return;
     e.preventDefault();
     const pos = getCanvasCoords(e);
+    const now = performance.now();
     if (state.rotationEnabled && !state.solved) {
       const world = screenToWorld(pos.x, pos.y);
       const targetGroup = state.dragGroup || findTopGroupAtWorld(world.x, world.y);
-      if (targetGroup) {
+      if (targetGroup && !isLargeUprightGroup(targetGroup)) {
+        if (now - state.lastSnapMergeAt < SNAP_ROTATE_COOLDOWN_MS) {
+          state.lastPieceRotateWheelAt = now;
+          return;
+        }
         if (!state.dragGroup) {
           bringGroupToFront(targetGroup);
         }
         const step = e.shiftKey ? 1 : state.rotationSpeedDeg;
         const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
-        state.lastPieceRotateWheelAt = performance.now();
+        state.lastPieceRotateWheelAt = now;
         rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
         if (!state.dragGroup && trySnapAndMerge(targetGroup)) {
+          state.lastSnapMergeAt = now;
           saveGameNow();
         } else {
           scheduleSave(250);
@@ -1293,7 +1324,10 @@
         return;
       }
     }
-    if (performance.now() - state.lastPieceRotateWheelAt < PIECE_ROTATE_ZOOM_COOLDOWN_MS) {
+    if (!state.wheelZoomEnabled) {
+      return;
+    }
+    if (now - state.lastPieceRotateWheelAt < PIECE_ROTATE_ZOOM_COOLDOWN_MS) {
       return;
     }
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -1335,7 +1369,6 @@
   // Toolbar & Overlay Controls
   // =========================================================================
 
-  btnChooseImage.addEventListener('click', openFilePicker);
   btnWelcomeChoose.addEventListener('click', openFilePicker);
   btnSampleImage.addEventListener('click', generateSampleImage);
 
@@ -1347,12 +1380,12 @@
   function applyRotationSpeed(deg, persist = true) {
     const parsed = parseInt(deg, 10);
     const clamped = Number.isFinite(parsed)
-      ? Math.max(5, Math.min(30, Math.round(parsed / 5) * 5))
+      ? Math.max(5, Math.min(40, Math.round(parsed / 5) * 5))
       : DEFAULT_ROTATION_SPEED_DEG;
     state.rotationSpeedDeg = clamped;
     rotationSpeedInput.value = String(clamped);
     const mult = clamped / DEFAULT_ROTATION_SPEED_DEG;
-    rotationSpeedLabel.textContent = `${Number.isInteger(mult) ? mult : mult.toFixed(1)}×`;
+    rotationSpeedLabel.textContent = `${Number(mult.toFixed(2))}×`;
 
     if (persist) {
       try {
@@ -1373,10 +1406,77 @@
     applyRotationSpeed(DEFAULT_ROTATION_SPEED_DEG, false);
   }
 
+  function applyLockLargeUpright(enabled, persist = true) {
+    state.lockLargeUpright = Boolean(enabled);
+    optLockLargeUpright.checked = state.lockLargeUpright;
+    optLargeLockMin.disabled = !state.lockLargeUpright;
+    optLargeLockRow.classList.toggle('disabled', !state.lockLargeUpright);
+    if (persist) {
+      try {
+        localStorage.setItem(LARGE_LOCK_ENABLED_STORAGE_KEY, state.lockLargeUpright ? '1' : '0');
+      } catch (_) {}
+    }
+  }
+
+  function applyLargeLockMinPieces(rawCount, persist = true, normalizeInput = true) {
+    const parsed = parseInt(rawCount, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(2, Math.min(1500, parsed))
+      : DEFAULT_LARGE_LOCK_MIN_PIECES;
+    state.largeLockMinPieces = clamped;
+    if (normalizeInput) {
+      optLargeLockMin.value = String(clamped);
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(LARGE_LOCK_MIN_STORAGE_KEY, String(clamped));
+      } catch (_) {}
+    }
+  }
+
+  function updateWheelHintText() {
+    if (state.rotationEnabled && state.wheelZoomEnabled) {
+      hintWheelText.textContent = 'obróć puzzel / przybliż';
+    } else if (state.rotationEnabled) {
+      hintWheelText.textContent = 'obróć puzzel';
+    } else if (state.wheelZoomEnabled) {
+      hintWheelText.textContent = 'przybliżenie';
+    } else {
+      hintWheelText.textContent = 'wyłączone';
+    }
+  }
+
+  function applyWheelZoomEnabled(enabled, persist = true) {
+    state.wheelZoomEnabled = Boolean(enabled);
+    optWheelZoom.checked = state.wheelZoomEnabled;
+    updateWheelHintText();
+    if (persist) {
+      try {
+        localStorage.setItem(WHEEL_ZOOM_STORAGE_KEY, state.wheelZoomEnabled ? '1' : '0');
+      } catch (_) {}
+    }
+  }
+
+  function loadStoredOptions() {
+    loadStoredRotationSpeed();
+    try {
+      const lockRaw = localStorage.getItem(LARGE_LOCK_ENABLED_STORAGE_KEY);
+      applyLockLargeUpright(lockRaw === null ? true : lockRaw === '1', false);
+      const minRaw = localStorage.getItem(LARGE_LOCK_MIN_STORAGE_KEY);
+      applyLargeLockMinPieces(minRaw === null ? DEFAULT_LARGE_LOCK_MIN_PIECES : minRaw, false, true);
+      const wheelZoomRaw = localStorage.getItem(WHEEL_ZOOM_STORAGE_KEY);
+      applyWheelZoomEnabled(wheelZoomRaw === null ? true : wheelZoomRaw === '1', false);
+    } catch (_) {
+      applyLockLargeUpright(true, false);
+      applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, false, true);
+      applyWheelZoomEnabled(true, false);
+    }
+  }
+
   function syncRotationSetting(enabled) {
     state.rotationEnabled = enabled;
     welcomeToggleRotation.checked = enabled;
-    hintWheelText.textContent = enabled ? 'obróć puzzel / przybliż' : 'przybliżenie';
+    updateWheelHintText();
     rotationSpeedInput.disabled = !enabled;
   }
 
@@ -1387,6 +1487,25 @@
   rotationSpeedInput.addEventListener('change', () => {
     applyRotationSpeed(rotationSpeedInput.value, true);
     saveGameNow();
+  });
+
+  optLockLargeUpright.addEventListener('change', () => {
+    applyLockLargeUpright(optLockLargeUpright.checked, true);
+  });
+
+  optLargeLockMin.addEventListener('input', () => {
+    const parsed = parseInt(optLargeLockMin.value, 10);
+    if (Number.isFinite(parsed) && parsed >= 2) {
+      applyLargeLockMinPieces(parsed, true, false);
+    }
+  });
+
+  optLargeLockMin.addEventListener('change', () => {
+    applyLargeLockMinPieces(optLargeLockMin.value, true, true);
+  });
+
+  optWheelZoom.addEventListener('change', () => {
+    applyWheelZoomEnabled(optWheelZoom.checked, true);
   });
 
   welcomeToggleRotation.addEventListener('change', () => {
@@ -1445,6 +1564,7 @@
 
   btnNewGame.addEventListener('click', () => {
     if (!state.puzzle) return;
+    optionsModal.hidden = true;
     confirmModal.hidden = false;
     btnConfirmCancel.focus();
   });
@@ -1459,9 +1579,32 @@
     }
   });
 
+  function closeOptionsModal() {
+    optionsModal.hidden = true;
+  }
+
+  btnOptions.addEventListener('click', () => {
+    confirmModal.hidden = true;
+    optionsModal.hidden = false;
+    btnOptionsDone.focus();
+  });
+
+  btnOptionsClose.addEventListener('click', closeOptionsModal);
+  btnOptionsDone.addEventListener('click', closeOptionsModal);
+
+  optionsModal.addEventListener('click', (e) => {
+    if (e.target === optionsModal) {
+      closeOptionsModal();
+    }
+  });
+
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !confirmModal.hidden) {
-      confirmModal.hidden = true;
+    if (e.key === 'Escape') {
+      if (!optionsModal.hidden) {
+        closeOptionsModal();
+      } else if (!confirmModal.hidden) {
+        confirmModal.hidden = true;
+      }
     }
   });
 
@@ -1910,7 +2053,7 @@
   window.addEventListener('pagehide', saveGameNow);
   window.addEventListener('resize', resizeCanvas);
   resizeCanvas();
-  loadStoredRotationSpeed();
+  loadStoredOptions();
   restoreSavedGame();
   requestAnimationFrame(render);
 })(window);
