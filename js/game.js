@@ -55,6 +55,7 @@
   const ROTATION_STEP_DEG = 5;
   const DEFAULT_ROTATION_SPEED_DEG = 10;
   const ANGLE_SNAP_TOLERANCE_DEG = 15;
+  const PIECE_ROTATE_ZOOM_COOLDOWN_MS = 1000;
   const ROTATION_SPEED_STORAGE_KEY = 'puzzle_rotation_speed_deg';
 
   // Game State
@@ -76,6 +77,7 @@
     isPanning: false,
     panButton: -1,
     panLast: { x: 0, y: 0 },
+    lastPieceRotateWheelAt: -Infinity,
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
     startTime: 0,
     elapsedSeconds: 0,
@@ -1281,6 +1283,7 @@
         }
         const step = e.shiftKey ? 1 : state.rotationSpeedDeg;
         const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
+        state.lastPieceRotateWheelAt = performance.now();
         rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
         if (!state.dragGroup && trySnapAndMerge(targetGroup)) {
           saveGameNow();
@@ -1289,6 +1292,9 @@
         }
         return;
       }
+    }
+    if (performance.now() - state.lastPieceRotateWheelAt < PIECE_ROTATE_ZOOM_COOLDOWN_MS) {
+      return;
     }
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
     setZoomAt(state.camera.zoom * factor, pos.x, pos.y);
