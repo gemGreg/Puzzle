@@ -54,14 +54,14 @@
       <canvas id="puzzle-canvas"></canvas>
 
       <div id="zoom-dock" class="zoom-dock" hidden>
-        <button id="btn-wheel-zoom-lock" class="zoom-lock-btn" type="button" aria-pressed="false" title="Przybliżanie kółkiem aktywne — kliknij, aby zablokować i pokazać suwak" aria-label="Przybliżanie kółkiem aktywne — kliknij, aby zablokować i pokazać suwak">
+        <button id="btn-wheel-zoom-lock" class="zoom-lock-btn locked" type="button" aria-pressed="true" title="Przybliżanie kółkiem zablokowane — kliknij, aby odblokować" aria-label="Przybliżanie kółkiem zablokowane — kliknij, aby odblokować">
           <svg class="zoom-lock-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="10.5" cy="10.5" r="6.5"></circle>
             <line x1="20" y1="20" x2="15.3" y2="15.3"></line>
             <line class="zoom-lock-slash" x1="3.5" y1="3.5" x2="20.5" y2="20.5"></line>
           </svg>
         </button>
-        <div id="zoom-slider-wrap" class="zoom-slider-wrap" hidden>
+        <div id="zoom-slider-wrap" class="zoom-slider-wrap">
           <span class="zoom-slider-sign" aria-hidden="true">+</span>
           <input id="vertical-zoom-slider" class="vertical-zoom-slider" type="range" min="0" max="1000" step="1" value="611" aria-label="Powiększenie ekranu" data-i18n-aria="zoomSliderAria" />
           <span class="zoom-slider-sign" aria-hidden="true">−</span>
@@ -240,11 +240,6 @@
               </label>
             </div>
 
-            <label class="checkbox-label option-checkbox" for="opt-wheel-zoom">
-              <input id="opt-wheel-zoom" type="checkbox" checked />
-              <span data-i18n="optWheelZoomLabel">Przybliżanie i oddalanie ekranu kółkiem myszy</span>
-            </label>
-
             <label class="checkbox-label option-checkbox" for="opt-flip-enabled" title="Losuje część puzzli spodem do góry i pozwala im przewracać się przy podnoszeniu innych elementów" data-i18n-title="optFlipEnabledTitle">
               <input id="opt-flip-enabled" type="checkbox" checked />
               <span data-i18n="optFlipEnabledLabel">Przewracanie puzzli do góry nogami</span>
@@ -253,6 +248,11 @@
             <label class="checkbox-label option-checkbox" for="opt-physics-3d" title="Wyłączenie przełącza grę w lekki tryb 2D z góry (bez pochylania 3D i stosów, z zachowaniem rozsuwania)" data-i18n-title="optPhysics3DTitle">
               <input id="opt-physics-3d" type="checkbox" checked />
               <span data-i18n="optPhysics3DLabel">Fizyka 3D, pochylanie i kolizje stosów</span>
+            </label>
+
+            <label class="checkbox-label option-checkbox" for="opt-snap-on-rotate" title="Automatycznie łączy pasujące puzzle podczas obracania ich kółkiem myszy" data-i18n-title="optSnapOnRotateTitle">
+              <input id="opt-snap-on-rotate" type="checkbox" />
+              <span data-i18n="optSnapOnRotateLabel">Przyciągaj automatycznie puzzle przy obracaniu jeśli pasują</span>
             </label>
 
             <label class="range-label option-range" for="rotation-speed" title="Czułość obracania puzzli kółkiem myszy" data-i18n-title="optRotationSpeedTitle">

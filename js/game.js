@@ -66,9 +66,9 @@
   const optLockLargeUpright = document.getElementById('opt-lock-large-upright');
   const optLargeLockRow = document.getElementById('opt-large-lock-row');
   const optLargeLockMin = document.getElementById('opt-large-lock-min');
-  const optWheelZoom = document.getElementById('opt-wheel-zoom');
   const optFlipEnabled = document.getElementById('opt-flip-enabled');
   const optPhysics3D = document.getElementById('opt-physics-3d');
+  const optSnapOnRotate = document.getElementById('opt-snap-on-rotate');
   const optWheelCooldown = document.getElementById('opt-wheel-cooldown');
   const optWheelCooldownLabel = document.getElementById('opt-wheel-cooldown-label');
   const optSnapMode = document.getElementById('opt-snap-mode');
@@ -103,6 +103,7 @@
   const WHEEL_ZOOM_STORAGE_KEY = 'puzzle_wheel_zoom_enabled';
   const WHEEL_COOLDOWN_STORAGE_KEY = 'puzzle_wheel_cooldown_ms';
   const SNAP_MODE_STORAGE_KEY = 'puzzle_snap_mode';
+  const SNAP_ON_ROTATE_STORAGE_KEY = 'puzzle_snap_on_rotate_v1';
   const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme_v2';
   const LANGUAGE_STORAGE_KEY = 'puzzle_language';
   const FLIP_ENABLED_STORAGE_KEY = 'puzzle_flip_enabled';
@@ -131,9 +132,10 @@
     rotationSpeedDeg: DEFAULT_ROTATION_SPEED_DEG,
     lockLargeUpright: true,
     largeLockMinPieces: DEFAULT_LARGE_LOCK_MIN_PIECES,
-    wheelZoomEnabled: true,
+    wheelZoomEnabled: false,
     flipEnabled: true,
     physics3DEnabled: true,
+    snapOnRotate: false,
     wheelCooldownMs: DEFAULT_WHEEL_COOLDOWN_MS,
     snapMode: DEFAULT_SNAP_MODE,
     boardTheme: DEFAULT_BOARD_THEME,
@@ -3885,7 +3887,12 @@
         if (state.physics3DEnabled) {
           state.stackDirty = true;
         }
-        scheduleSave(250);
+        if (state.snapOnRotate && !state.dragGroup && trySnapAndMerge(targetGroup)) {
+          state.lastSnapMergeAt = now;
+          saveGameNow();
+        } else {
+          scheduleSave(250);
+        }
         return;
       }
     }
@@ -4030,7 +4037,6 @@
 
   function applyWheelZoomEnabled(enabled, persist = true) {
     state.wheelZoomEnabled = Boolean(enabled);
-    optWheelZoom.checked = state.wheelZoomEnabled;
     updateWheelHintText();
     syncZoomDockState();
     if (persist) {
@@ -4072,6 +4078,18 @@
       } catch (_) {}
     }
     state.needsRender = true;
+  }
+
+  function applySnapOnRotate(enabled, persist = true) {
+    state.snapOnRotate = Boolean(enabled);
+    if (optSnapOnRotate) {
+      optSnapOnRotate.checked = state.snapOnRotate;
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(SNAP_ON_ROTATE_STORAGE_KEY, state.snapOnRotate ? '1' : '0');
+      } catch (_) {}
+    }
   }
 
   function applyFlipEnabled(enabled, persist = true) {
@@ -4190,9 +4208,10 @@
     applyLanguage(detectedLang, false);
     applyLockLargeUpright(true, true);
     applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, true, true);
-    applyWheelZoomEnabled(true, true);
+    applyWheelZoomEnabled(false, true);
     applyFlipEnabled(true, true);
     applyPhysics3DEnabled(true, true);
+    applySnapOnRotate(false, true);
     applyRotationSpeed(DEFAULT_ROTATION_SPEED_DEG, true);
     applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, true);
     applySnapMode(DEFAULT_SNAP_MODE, true);
@@ -4212,11 +4231,13 @@
       const minRaw = localStorage.getItem(LARGE_LOCK_MIN_STORAGE_KEY);
       applyLargeLockMinPieces(minRaw === null ? DEFAULT_LARGE_LOCK_MIN_PIECES : minRaw, false, true);
       const wheelZoomRaw = localStorage.getItem(WHEEL_ZOOM_STORAGE_KEY);
-      applyWheelZoomEnabled(wheelZoomRaw === null ? true : wheelZoomRaw === '1', false);
+      applyWheelZoomEnabled(wheelZoomRaw === null ? false : wheelZoomRaw === '1', false);
       const flipRaw = localStorage.getItem(FLIP_ENABLED_STORAGE_KEY);
       applyFlipEnabled(flipRaw === null ? true : flipRaw === '1', false);
       const p3dRaw = localStorage.getItem(PHYSICS_3D_STORAGE_KEY);
       applyPhysics3DEnabled(p3dRaw === null ? true : p3dRaw === '1', false);
+      const snapRotRaw = localStorage.getItem(SNAP_ON_ROTATE_STORAGE_KEY);
+      applySnapOnRotate(snapRotRaw === '1', false);
       const cooldownRaw = localStorage.getItem(WHEEL_COOLDOWN_STORAGE_KEY);
       applyWheelCooldown(cooldownRaw === null ? DEFAULT_WHEEL_COOLDOWN_MS : cooldownRaw, false);
       const snapModeRaw = localStorage.getItem(SNAP_MODE_STORAGE_KEY);
@@ -4227,9 +4248,10 @@
       applyLanguage(detectedLang, false);
       applyLockLargeUpright(true, false);
       applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, false, true);
-      applyWheelZoomEnabled(true, false);
+      applyWheelZoomEnabled(false, false);
       applyFlipEnabled(true, false);
       applyPhysics3DEnabled(true, false);
+      applySnapOnRotate(false, false);
       applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, false);
       applySnapMode(DEFAULT_SNAP_MODE, false);
       applyBoardTheme(DEFAULT_BOARD_THEME, false);
@@ -4267,10 +4289,6 @@
     applyLargeLockMinPieces(optLargeLockMin.value, true, true);
   });
 
-  optWheelZoom.addEventListener('change', () => {
-    applyWheelZoomEnabled(optWheelZoom.checked, true);
-  });
-
   if (optFlipEnabled) {
     optFlipEnabled.addEventListener('change', () => {
       applyFlipEnabled(optFlipEnabled.checked, true);
@@ -4280,6 +4298,12 @@
   if (optPhysics3D) {
     optPhysics3D.addEventListener('change', () => {
       applyPhysics3DEnabled(optPhysics3D.checked, true);
+    });
+  }
+
+  if (optSnapOnRotate) {
+    optSnapOnRotate.addEventListener('change', () => {
+      applySnapOnRotate(optSnapOnRotate.checked, true);
     });
   }
 
