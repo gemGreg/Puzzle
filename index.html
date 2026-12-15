@@ -92,9 +92,12 @@
             <span>Losowo obracaj puzzle</span>
           </label>
         </div>
+        <div id="setup-grid-info" class="setup-grid-info" hidden></div>
         <div class="welcome-actions">
+          <button id="btn-start-game" class="btn btn-success btn-lg" type="button" hidden>Rozpocznij grę</button>
           <button id="btn-welcome-choose" class="btn btn-primary btn-lg" type="button">Wybierz obraz...</button>
           <button id="btn-sample-image" class="btn btn-secondary btn-lg" type="button">Użyj obrazu testowego</button>
+          <button id="btn-cancel-setup" class="btn btn-ghost btn-lg" type="button" hidden>Wróć do gry</button>
         </div>
         <ul class="welcome-hints">
           <li><strong>Lewy przycisk myszy:</strong> przenoszenie puzzli i całych połączonych grup</li>
@@ -110,9 +113,11 @@
           <span>Podgląd obrazu</span>
           <button id="btn-close-preview" class="btn-close-small" type="button" aria-label="Zamknij podgląd">×</button>
         </div>
-        <div class="preview-body">
-          <img id="preview-img" alt="Podgląd układanego obrazu" draggable="false" />
-          <canvas id="preview-grid-canvas" class="preview-grid-canvas" hidden></canvas>
+        <div id="preview-body" class="preview-body">
+          <div id="preview-stage" class="preview-stage">
+            <img id="preview-img" alt="Podgląd układanego obrazu" draggable="false" />
+            <canvas id="preview-grid-canvas" class="preview-grid-canvas" hidden></canvas>
+          </div>
         </div>
         <div class="preview-resize-handle preview-resize-left" data-resize="left" title="Przeciągnij, aby zmienić rozmiar"></div>
         <div class="preview-resize-handle preview-resize-bottom" data-resize="bottom" title="Przeciągnij, aby zmienić rozmiar"></div>
@@ -126,8 +131,7 @@
           <p id="win-details">Wszystkie elementy zostały połączone.</p>
           <div class="win-actions">
             <button id="btn-win-again" class="btn btn-primary" type="button">Zagraj ponownie</button>
-            <button id="btn-win-choose" class="btn btn-secondary" type="button">Wybierz obraz...</button>
-            <button id="btn-win-dismiss" class="btn btn-ghost" type="button">Zobacz układankę</button>
+            <button id="btn-win-dismiss" class="btn btn-ghost" type="button">Zobacz puzzle</button>
           </div>
         </div>
       </div>

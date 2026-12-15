@@ -11,7 +11,9 @@
 
   const btnChooseImage = document.getElementById('btn-choose-image');
   const btnWelcomeChoose = document.getElementById('btn-welcome-choose');
-  const btnWinChoose = document.getElementById('btn-win-choose');
+  const btnStartGame = document.getElementById('btn-start-game');
+  const btnCancelSetup = document.getElementById('btn-cancel-setup');
+  const setupGridInfo = document.getElementById('setup-grid-info');
   const btnSampleImage = document.getElementById('btn-sample-image');
   const fileInput = document.getElementById('file-input');
 
@@ -36,6 +38,8 @@
 
   const welcomeOverlay = document.getElementById('welcome-overlay');
   const previewBox = document.getElementById('preview-box');
+  const previewBody = document.getElementById('preview-body');
+  const previewStage = document.getElementById('preview-stage');
   const previewImg = document.getElementById('preview-img');
   const previewGridCanvas = document.getElementById('preview-grid-canvas');
   const btnClosePreview = document.getElementById('btn-close-preview');
@@ -77,8 +81,11 @@
     elapsedSeconds: 0,
     timerInterval: null,
     solved: false,
-    previewWidth: 220,
+    previewWidth: 240,
+    previewHeight: 195,
+    previewCustomSized: false,
     previewGridEnabled: false,
+    pendingSetup: null,
     needsRender: true
   };
 
@@ -90,7 +97,7 @@
     canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     canvas.height = Math.max(1, Math.floor(rect.height * dpr));
     if (!previewBox.hidden) {
-      applyPreviewWidth(state.previewWidth);
+      applyPreviewSize(state.previewWidth, state.previewHeight);
     }
     state.needsRender = true;
   }
@@ -100,13 +107,38 @@
     fileInput.click();
   }
 
+  function freezeGifToFirstFrame(img, dataUrl, callback) {
+    if (typeof dataUrl !== 'string' || !/^data:image\/gif\b/i.test(dataUrl)) {
+      callback(img, dataUrl);
+      return;
+    }
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) {
+      callback(img, dataUrl);
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    const staticUrl = canvas.toDataURL('image/png');
+    const staticImg = new Image();
+    staticImg.onload = () => callback(staticImg, staticUrl);
+    staticImg.onerror = () => callback(img, staticUrl);
+    staticImg.src = staticUrl;
+  }
+
   function loadFile(file) {
     if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        startNewPuzzleWithImage(img, reader.result);
+        freezeGifToFirstFrame(img, reader.result, (resolvedImg, resolvedUrl) => {
+          startNewPuzzleWithImage(resolvedImg, resolvedUrl);
+        });
       };
       img.src = reader.result;
     };
@@ -241,14 +273,98 @@
     return { srcCanvas, targetSrcScale };
   }
 
-  function startNewPuzzleWithImage(img, previewUrl) {
-    state.sourceImage = img;
-    state.imageDataUrl = previewUrl;
+  function computeBoardSizeForTarget(rawW, rawH, targetPieces) {
+    const maxLogical = Math.min(1800, Math.max(720, Math.round(Math.sqrt(targetPieces) * 44)));
+    const minLogical = 420;
+    let boardW, boardH;
+    if (rawW >= rawH) {
+      boardW = Math.max(minLogical, maxLogical);
+      boardH = Math.round(boardW * (rawH / rawW));
+    } else {
+      boardH = Math.max(minLogical, maxLogical);
+      boardW = Math.round(boardH * (rawW / rawH));
+    }
+    return { boardW, boardH };
+  }
+
+  function regeneratePendingGrid() {
+    const pending = state.pendingSetup;
+    if (!pending) return;
+
+    const img = pending.img;
+    const rawW = img.naturalWidth || img.width;
+    const rawH = img.naturalHeight || img.height;
+    const targetPieces = getTargetPieceCount();
+    const { boardW, boardH } = computeBoardSizeForTarget(rawW, rawH, targetPieces);
+
+    const { srcCanvas, targetSrcScale } = createSourceCanvas(img, boardW, boardH);
+    const puzzle = PuzzleGeometry.generatePuzzle(boardW, boardH, targetPieces);
+
+    pending.srcCanvas = srcCanvas;
+    pending.imageScale = targetSrcScale;
+    pending.puzzle = puzzle;
+
+    setupGridInfo.textContent = `Podgląd siatki: ${puzzle.cols} × ${puzzle.rows} (${puzzle.pieces.length} puzzli)`;
+    setupGridInfo.hidden = false;
+    drawPreviewGrid();
+  }
+
+  function enterSetupPreview(img, previewUrl) {
+    state.pendingSetup = {
+      img,
+      imageDataUrl: previewUrl,
+      puzzle: null,
+      srcCanvas: null,
+      imageScale: 1
+    };
+
+    winBanner.hidden = true;
+    welcomeOverlay.hidden = false;
+    welcomeOverlay.classList.add('setup-with-preview');
+    btnStartGame.hidden = false;
+    btnWelcomeChoose.textContent = 'Zmień obraz...';
+    btnWelcomeChoose.classList.remove('btn-primary');
+    btnWelcomeChoose.classList.add('btn-secondary');
+    btnCancelSetup.hidden = !state.puzzle;
+
     previewImg.src = previewUrl;
+    previewBox.hidden = false;
+    if (state.previewCustomSized) {
+      applyPreviewSize(state.previewWidth, state.previewHeight);
+    } else {
+      const initial = computeInitialPreviewSize(img, 320);
+      applyPreviewSize(initial.width, initial.height);
+    }
+    regeneratePendingGrid();
+  }
+
+  function startNewPuzzleWithImage(img, previewUrl) {
+    enterSetupPreview(img, previewUrl);
+  }
+
+  function commitPendingSetup() {
+    const pending = state.pendingSetup;
+    if (!pending || !pending.puzzle || !pending.srcCanvas) return;
+
+    state.sourceImage = pending.img;
+    state.imageDataUrl = pending.imageDataUrl;
+    state.sourceCanvas = pending.srcCanvas;
+    state.imageScale = pending.imageScale;
+
+    const puzzle = pending.puzzle;
+    state.pendingSetup = null;
+
     welcomeOverlay.hidden = true;
+    welcomeOverlay.classList.remove('setup-with-preview');
+    btnStartGame.hidden = true;
+    btnCancelSetup.hidden = true;
+    setupGridInfo.hidden = true;
+    btnWelcomeChoose.textContent = 'Wybierz obraz...';
+    btnWelcomeChoose.classList.remove('btn-secondary');
+    btnWelcomeChoose.classList.add('btn-primary');
+
     winBanner.hidden = true;
     statsPanel.hidden = false;
-
     btnNewGame.disabled = false;
     btnPreview.disabled = false;
     btnPreviewGrid.disabled = false;
@@ -256,11 +372,57 @@
     btnZoomIn.disabled = false;
     btnZoomOut.disabled = false;
 
+    previewImg.src = state.imageDataUrl;
     previewBox.hidden = false;
     btnPreview.classList.add('active');
-    applyPreviewWidth(state.previewWidth || 220);
+    if (state.previewCustomSized) {
+      applyPreviewSize(state.previewWidth, state.previewHeight);
+    } else {
+      const initial = computeInitialPreviewSize(state.sourceImage, 240);
+      applyPreviewSize(initial.width, initial.height);
+    }
 
-    buildAndScatterPuzzle();
+    state.puzzle = puzzle;
+    state.serializedPuzzle = PuzzleGeometry.serializePuzzle(puzzle);
+    state.rotationEnabled = welcomeToggleRotation.checked;
+    state.groups = [];
+    state.maxZ = 1;
+    state.nextGroupId = 1;
+    state.dragGroup = null;
+    state.snapFlashes = [];
+    state.solved = false;
+
+    scatterPieces(puzzle);
+    centerView();
+    resetTimer(0);
+    updateStats();
+    drawPreviewGrid();
+    state.needsRender = true;
+    saveGameNow();
+  }
+
+  function cancelPendingSetup() {
+    if (!state.pendingSetup) return;
+    state.pendingSetup = null;
+    welcomeOverlay.hidden = true;
+    welcomeOverlay.classList.remove('setup-with-preview');
+    btnStartGame.hidden = true;
+    btnCancelSetup.hidden = true;
+    setupGridInfo.hidden = true;
+    btnWelcomeChoose.textContent = 'Wybierz obraz...';
+    btnWelcomeChoose.classList.remove('btn-secondary');
+    btnWelcomeChoose.classList.add('btn-primary');
+
+    if (state.sourceImage && state.imageDataUrl) {
+      previewImg.src = state.imageDataUrl;
+      const shouldShowPreview = btnPreview.classList.contains('active');
+      previewBox.hidden = !shouldShowPreview;
+      applyPreviewSize(state.previewWidth, state.previewHeight);
+      drawPreviewGrid();
+    } else {
+      previewBox.hidden = true;
+      drawPreviewGrid();
+    }
   }
 
   function getTargetPieceCount() {
@@ -280,18 +442,7 @@
     const rawW = img.naturalWidth || img.width;
     const rawH = img.naturalHeight || img.height;
     const targetPieces = getTargetPieceCount();
-
-    // Scale logical board dimensions with piece count so pieces stay comfortably sized up to 1500
-    const maxLogical = Math.min(1800, Math.max(720, Math.round(Math.sqrt(targetPieces) * 44)));
-    const minLogical = 420;
-    let boardW, boardH;
-    if (rawW >= rawH) {
-      boardW = Math.max(minLogical, maxLogical);
-      boardH = Math.round(boardW * (rawH / rawW));
-    } else {
-      boardH = Math.max(minLogical, maxLogical);
-      boardW = Math.round(boardH * (rawW / rawH));
-    }
+    const { boardW, boardH } = computeBoardSizeForTarget(rawW, rawH, targetPieces);
 
     const { srcCanvas, targetSrcScale } = createSourceCanvas(img, boardW, boardH);
     state.sourceCanvas = srcCanvas;
@@ -618,7 +769,7 @@
    * and permanently merge them (including multi-way bridge merges).
    */
   function trySnapAndMerge(dragGroup) {
-    if (!state.puzzle) return;
+    if (!state.puzzle) return false;
     const piecesById = state.puzzle.pieces;
     const snapThreshold = Math.max(10, Math.min(28, state.puzzle.avgCellSize * 0.30));
 
@@ -646,7 +797,7 @@
       }
     }
 
-    if (!bestTarget) return;
+    if (!bestTarget) return false;
 
     // Snap dragged group into exact angle and position alignment with the matched target group
     dragGroup.angleDeg = bestTarget.angleDeg;
@@ -721,6 +872,7 @@
     updateStats();
     checkVictory();
     state.needsRender = true;
+    return true;
   }
 
   function updateStats() {
@@ -737,13 +889,30 @@
     statProgress.textContent = `${pct}%`;
   }
 
+  function straightenGroupToUpright(group) {
+    if (!group || group.angleDeg === 0) return;
+    const lb = group.localBounds;
+    const localCenterX = (lb.minX + lb.maxX) / 2;
+    const localCenterY = (lb.minY + lb.maxY) / 2;
+    const worldCenter = localToWorld(group, localCenterX, localCenterY);
+    rotateGroupAroundWorldPoint(
+      group,
+      worldCenter.x,
+      worldCenter.y,
+      -group.angleDeg,
+      false
+    );
+  }
+
   function checkVictory() {
     if (!state.puzzle || state.solved) return;
     if (state.groups.length === 1) {
       state.solved = true;
       stopTimer();
+      straightenGroupToUpright(state.groups[0]);
       winDetails.textContent = `Połączono wszystkie ${state.puzzle.pieces.length} puzzli w czasie ${formatTime(state.elapsedSeconds)}.`;
       winBanner.hidden = false;
+      state.needsRender = true;
     }
   }
 
@@ -807,6 +976,8 @@
         customPieceCount: customPieceCount.value,
         previewOpen: !previewBox.hidden,
         previewWidth: state.previewWidth,
+        previewHeight: state.previewHeight,
+        previewCustomSized: state.previewCustomSized,
         previewGridOpen: state.previewGridEnabled,
         rotationSpeedDeg: state.rotationSpeedDeg
       }
@@ -834,112 +1005,123 @@
 
     const img = new Image();
     img.onload = () => {
-      try {
-        if (saved.settings) {
-          if (saved.settings.pieceCountSelect) {
-            selectPieceCount.value = saved.settings.pieceCountSelect;
-          }
-          if (saved.settings.customPieceCount) {
-            customPieceCount.value = saved.settings.customPieceCount;
-          }
-          customPieceCount.hidden = selectPieceCount.value !== 'custom';
-          const previewOpen = saved.settings.previewOpen !== undefined ? Boolean(saved.settings.previewOpen) : true;
-          previewBox.hidden = !previewOpen;
-          btnPreview.classList.toggle('active', previewOpen);
-          applyPreviewWidth(saved.settings.previewWidth || 220);
-          state.previewGridEnabled = Boolean(saved.settings.previewGridOpen);
-          btnPreviewGrid.classList.toggle('active', state.previewGridEnabled);
-          previewGridCanvas.hidden = !state.previewGridEnabled;
-          if (saved.settings.rotationSpeedDeg !== undefined) {
-            try {
-              if (localStorage.getItem(ROTATION_SPEED_STORAGE_KEY) === null) {
+      freezeGifToFirstFrame(img, saved.imageDataUrl, (resolvedImg, resolvedUrl) => {
+        try {
+          if (saved.settings) {
+            if (saved.settings.pieceCountSelect) {
+              selectPieceCount.value = saved.settings.pieceCountSelect;
+            }
+            if (saved.settings.customPieceCount) {
+              customPieceCount.value = saved.settings.customPieceCount;
+            }
+            customPieceCount.hidden = selectPieceCount.value !== 'custom';
+            const previewOpen = saved.settings.previewOpen !== undefined ? Boolean(saved.settings.previewOpen) : true;
+            previewBox.hidden = !previewOpen;
+            btnPreview.classList.toggle('active', previewOpen);
+            state.previewCustomSized = Boolean(saved.settings.previewCustomSized);
+            const initSize = computeInitialPreviewSize(resolvedImg, 240);
+            applyPreviewSize(
+              saved.settings.previewWidth || initSize.width,
+              saved.settings.previewHeight || initSize.height
+            );
+            state.previewGridEnabled = Boolean(saved.settings.previewGridOpen);
+            btnPreviewGrid.classList.toggle('active', state.previewGridEnabled);
+            previewGridCanvas.hidden = !state.previewGridEnabled;
+            if (saved.settings.rotationSpeedDeg !== undefined) {
+              try {
+                if (localStorage.getItem(ROTATION_SPEED_STORAGE_KEY) === null) {
+                  applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
+                }
+              } catch (_) {
                 applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
               }
-            } catch (_) {
-              applyRotationSpeed(saved.settings.rotationSpeedDeg, false);
             }
+          } else {
+            previewBox.hidden = false;
+            btnPreview.classList.add('active');
+            const initSize = computeInitialPreviewSize(resolvedImg, 240);
+            applyPreviewSize(initSize.width, initSize.height);
           }
-        } else {
-          previewBox.hidden = false;
-          btnPreview.classList.add('active');
-          applyPreviewWidth(220);
-        }
 
-        syncRotationSetting(Boolean(saved.rotationEnabled));
+          syncRotationSetting(Boolean(saved.rotationEnabled));
 
-        const puzzle = PuzzleGeometry.rehydratePuzzle(saved.puzzle);
-        const { srcCanvas, targetSrcScale } = createSourceCanvas(img, puzzle.boardW, puzzle.boardH);
+          const puzzle = PuzzleGeometry.rehydratePuzzle(saved.puzzle);
+          const { srcCanvas, targetSrcScale } = createSourceCanvas(resolvedImg, puzzle.boardW, puzzle.boardH);
 
-        state.sourceImage = img;
-        state.imageDataUrl = saved.imageDataUrl;
-        state.sourceCanvas = srcCanvas;
-        state.imageScale = targetSrcScale;
-        state.puzzle = puzzle;
-        state.serializedPuzzle = saved.puzzle;
-        state.maxZ = saved.maxZ || 1;
-        state.nextGroupId = saved.nextGroupId || 1;
-        state.dragGroup = null;
-        state.snapFlashes = [];
-        state.solved = Boolean(saved.solved);
+          state.sourceImage = resolvedImg;
+          state.imageDataUrl = resolvedUrl;
+          state.sourceCanvas = srcCanvas;
+          state.imageScale = targetSrcScale;
+          state.puzzle = puzzle;
+          state.serializedPuzzle = saved.puzzle;
+          state.maxZ = saved.maxZ || 1;
+          state.nextGroupId = saved.nextGroupId || 1;
+          state.dragGroup = null;
+          state.snapFlashes = [];
+          state.solved = Boolean(saved.solved);
 
-        const piecesById = puzzle.pieces;
-        const restoredGroups = [];
-        const sortedSavedGroups = saved.groups.slice().sort((a, b) => a.zIndex - b.zIndex);
-        for (let i = 0; i < sortedSavedGroups.length; i++) {
-          const sg = sortedSavedGroups[i];
-          const groupPieces = [];
-          for (let j = 0; j < sg.pieceIds.length; j++) {
-            const p = piecesById[sg.pieceIds[j]];
-            if (p) groupPieces.push(p);
+          const piecesById = puzzle.pieces;
+          const restoredGroups = [];
+          const sortedSavedGroups = saved.groups.slice().sort((a, b) => a.zIndex - b.zIndex);
+          for (let i = 0; i < sortedSavedGroups.length; i++) {
+            const sg = sortedSavedGroups[i];
+            const groupPieces = [];
+            for (let j = 0; j < sg.pieceIds.length; j++) {
+              const p = piecesById[sg.pieceIds[j]];
+              if (p) groupPieces.push(p);
+            }
+            if (!groupPieces.length) continue;
+            const group = {
+              id: sg.id,
+              x: sg.x,
+              y: sg.y,
+              angleDeg: sg.angleDeg !== undefined ? sg.angleDeg : ((sg.rot || 0) * 90),
+              zIndex: sg.zIndex,
+              pieces: groupPieces,
+              localBounds: sg.localBounds
+            };
+            for (let j = 0; j < groupPieces.length; j++) {
+              groupPieces[j].group = group;
+            }
+            restoredGroups.push(group);
           }
-          if (!groupPieces.length) continue;
-          const group = {
-            id: sg.id,
-            x: sg.x,
-            y: sg.y,
-            angleDeg: sg.angleDeg !== undefined ? sg.angleDeg : ((sg.rot || 0) * 90),
-            zIndex: sg.zIndex,
-            pieces: groupPieces,
-            localBounds: sg.localBounds
-          };
-          for (let j = 0; j < groupPieces.length; j++) {
-            groupPieces[j].group = group;
+          state.groups = restoredGroups;
+
+          if (saved.camera) {
+            state.camera.x = saved.camera.x;
+            state.camera.y = saved.camera.y;
+            state.camera.zoom = saved.camera.zoom;
           }
-          restoredGroups.push(group);
+
+          previewImg.src = resolvedUrl;
+          welcomeOverlay.hidden = true;
+          statsPanel.hidden = false;
+          btnNewGame.disabled = false;
+          btnPreview.disabled = false;
+          btnPreviewGrid.disabled = false;
+          btnCenter.disabled = false;
+          btnZoomIn.disabled = false;
+          btnZoomOut.disabled = false;
+
+          if (state.solved) {
+            if (state.groups.length === 1) {
+              straightenGroupToUpright(state.groups[0]);
+            }
+            winDetails.textContent = `Połączono wszystkie ${puzzle.pieces.length} puzzli w czasie ${formatTime(saved.elapsedSeconds || 0)}.`;
+            winBanner.hidden = false;
+          } else {
+            winBanner.hidden = true;
+          }
+
+          updateZoomLabel();
+          updateStats();
+          resetTimer(saved.elapsedSeconds || 0);
+          drawPreviewGrid();
+          state.needsRender = true;
+        } catch (_) {
+          welcomeOverlay.hidden = false;
         }
-        state.groups = restoredGroups;
-
-        if (saved.camera) {
-          state.camera.x = saved.camera.x;
-          state.camera.y = saved.camera.y;
-          state.camera.zoom = saved.camera.zoom;
-        }
-
-        previewImg.src = saved.imageDataUrl;
-        welcomeOverlay.hidden = true;
-        statsPanel.hidden = false;
-        btnNewGame.disabled = false;
-        btnPreview.disabled = false;
-        btnPreviewGrid.disabled = false;
-        btnCenter.disabled = false;
-        btnZoomIn.disabled = false;
-        btnZoomOut.disabled = false;
-
-        if (state.solved) {
-          winDetails.textContent = `Połączono wszystkie ${puzzle.pieces.length} puzzli w czasie ${formatTime(saved.elapsedSeconds || 0)}.`;
-          winBanner.hidden = false;
-        } else {
-          winBanner.hidden = true;
-        }
-
-        updateZoomLabel();
-        updateStats();
-        resetTimer(saved.elapsedSeconds || 0);
-        drawPreviewGrid();
-        state.needsRender = true;
-      } catch (_) {
-        welcomeOverlay.hidden = false;
-      }
+      });
     };
     img.onerror = () => {
       welcomeOverlay.hidden = false;
@@ -1090,7 +1272,7 @@
     if (!state.puzzle || e.deltaY === 0) return;
     e.preventDefault();
     const pos = getCanvasCoords(e);
-    if (state.rotationEnabled) {
+    if (state.rotationEnabled && !state.solved) {
       const world = screenToWorld(pos.x, pos.y);
       const targetGroup = state.dragGroup || findTopGroupAtWorld(world.x, world.y);
       if (targetGroup) {
@@ -1100,7 +1282,11 @@
         const step = e.shiftKey ? 1 : state.rotationSpeedDeg;
         const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
         rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
-        scheduleSave(250);
+        if (!state.dragGroup && trySnapAndMerge(targetGroup)) {
+          saveGameNow();
+        } else {
+          scheduleSave(250);
+        }
         return;
       }
     }
@@ -1145,7 +1331,6 @@
 
   btnChooseImage.addEventListener('click', openFilePicker);
   btnWelcomeChoose.addEventListener('click', openFilePicker);
-  btnWinChoose.addEventListener('click', openFilePicker);
   btnSampleImage.addEventListener('click', generateSampleImage);
 
   fileInput.addEventListener('change', (e) => {
@@ -1221,12 +1406,20 @@
     state.snapFlashes = [];
     state.solved = false;
     state.previewGridEnabled = false;
+    state.pendingSetup = null;
 
     statsPanel.hidden = true;
     previewBox.hidden = true;
     winBanner.hidden = true;
     confirmModal.hidden = true;
     previewGridCanvas.hidden = true;
+    welcomeOverlay.classList.remove('setup-with-preview');
+    btnStartGame.hidden = true;
+    btnCancelSetup.hidden = true;
+    setupGridInfo.hidden = true;
+    btnWelcomeChoose.textContent = 'Wybierz obraz...';
+    btnWelcomeChoose.classList.remove('btn-secondary');
+    btnWelcomeChoose.classList.add('btn-primary');
 
     btnPreview.classList.remove('active');
     btnPreviewGrid.classList.remove('active');
@@ -1268,6 +1461,9 @@
 
   btnConfirmNewGame.addEventListener('click', resetToWelcomeScreen);
 
+  btnStartGame.addEventListener('click', commitPendingSetup);
+  btnCancelSetup.addEventListener('click', cancelPendingSetup);
+
   selectPieceCount.addEventListener('change', () => {
     const isCustom = selectPieceCount.value === 'custom';
     customPieceCount.hidden = !isCustom;
@@ -1275,37 +1471,84 @@
       customPieceCount.focus();
       customPieceCount.select();
     }
-    if (state.sourceImage) {
-      buildAndScatterPuzzle();
+    if (state.pendingSetup) {
+      regeneratePendingGrid();
     }
   });
 
   customPieceCount.addEventListener('change', () => {
-    if (state.sourceImage && selectPieceCount.value === 'custom') {
-      buildAndScatterPuzzle();
+    if (state.pendingSetup && selectPieceCount.value === 'custom') {
+      regeneratePendingGrid();
     }
   });
 
-  btnWinAgain.addEventListener('click', () => {
-    if (state.sourceImage) {
-      buildAndScatterPuzzle();
-    }
-  });
+  btnWinAgain.addEventListener('click', resetToWelcomeScreen);
 
   btnWinDismiss.addEventListener('click', () => {
     winBanner.hidden = true;
   });
 
-  function drawPreviewGrid() {
-    previewGridCanvas.hidden = !state.previewGridEnabled;
-    if (!state.previewGridEnabled || previewBox.hidden || !state.puzzle) return;
+  function getPreviewImageAspect() {
+    const img = (state.pendingSetup && state.pendingSetup.img) || state.sourceImage;
+    if (img && (img.naturalWidth || img.width) && (img.naturalHeight || img.height)) {
+      return (img.naturalWidth || img.width) / (img.naturalHeight || img.height);
+    }
+    return 1.5;
+  }
 
-    const w = previewImg.clientWidth;
-    const h = previewImg.clientHeight;
+  function computeInitialPreviewSize(img, targetMaxSide) {
+    const header = previewBox.querySelector('.preview-header');
+    const headerH = header ? header.offsetHeight : 31;
+    const rawW = (img && (img.naturalWidth || img.width)) || 3;
+    const rawH = (img && (img.naturalHeight || img.height)) || 2;
+    const aspect = rawW / rawH;
+    let bodyW, bodyH;
+    if (aspect >= 1) {
+      bodyW = targetMaxSide;
+      bodyH = Math.round(targetMaxSide / aspect);
+    } else {
+      bodyH = targetMaxSide;
+      bodyW = Math.max(150, Math.round(targetMaxSide * aspect));
+    }
+    return {
+      width: bodyW + 2,
+      height: bodyH + headerH + 2
+    };
+  }
+
+  function layoutPreviewStage() {
+    if (previewBox.hidden) return;
+    const bodyW = previewBody.clientWidth;
+    const bodyH = previewBody.clientHeight;
+    if (bodyW <= 0 || bodyH <= 0) return;
+
+    const aspect = getPreviewImageAspect();
+    let stageW = bodyW;
+    let stageH = stageW / aspect;
+    if (stageH > bodyH) {
+      stageH = bodyH;
+      stageW = stageH * aspect;
+    }
+
+    previewStage.style.width = `${Math.max(1, Math.round(stageW))}px`;
+    previewStage.style.height = `${Math.max(1, Math.round(stageH))}px`;
+  }
+
+  function drawPreviewGrid() {
+    const activePuzzle = (state.pendingSetup && state.pendingSetup.puzzle) || state.puzzle;
+    const showGrid = Boolean(state.pendingSetup) || state.previewGridEnabled;
+    previewGridCanvas.hidden = !showGrid;
+    if (!previewBox.hidden) {
+      layoutPreviewStage();
+    }
+    if (!showGrid || previewBox.hidden || !activePuzzle) return;
+
+    const w = previewStage.clientWidth;
+    const h = previewStage.clientHeight;
     if (w <= 0 || h <= 0) return;
 
-    const scaleX = w / state.puzzle.boardW;
-    const scaleY = h / state.puzzle.boardH;
+    const scaleX = w / activePuzzle.boardW;
+    const scaleY = h / activePuzzle.boardH;
     previewGridCanvas.width = Math.max(1, Math.round(w * dpr));
     previewGridCanvas.height = Math.max(1, Math.round(h * dpr));
 
@@ -1316,7 +1559,7 @@
     pCtx.lineJoin = 'round';
 
     const invScale = 1 / Math.min(scaleX, scaleY);
-    const pieces = state.puzzle.pieces;
+    const pieces = activePuzzle.pieces;
 
     // Dark halo pass + crisp light line pass so cut lines read clearly on any image
     pCtx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
@@ -1346,37 +1589,36 @@
     pCtx.restore();
   }
 
-  function applyPreviewWidth(width) {
-    const header = previewBox.querySelector('.preview-header');
-    const headerH = header ? header.offsetHeight : 30;
-    const maxBoardW = Math.max(220, boardContainer.clientWidth - 28);
-    const maxBoardH = Math.max(160, boardContainer.clientHeight - 28 - headerH);
-    const img = state.sourceImage;
-    const aspect = img && (img.naturalWidth || img.width) && (img.naturalHeight || img.height)
-      ? (img.naturalWidth || img.width) / (img.naturalHeight || img.height)
-      : 1.5;
-    const maxWidthByHeight = maxBoardH * aspect;
-    const clamped = Math.round(Math.max(140, Math.min(width, maxBoardW, maxWidthByHeight)));
-    state.previewWidth = clamped;
-    previewBox.style.width = `${clamped}px`;
+  function applyPreviewSize(width, height) {
+    const maxBoardW = Math.max(180, boardContainer.clientWidth - 20);
+    const maxBoardH = Math.max(150, boardContainer.clientHeight - 20);
+    const clampedW = Math.round(Math.max(140, Math.min(width, maxBoardW)));
+    const clampedH = Math.round(Math.max(110, Math.min(height, maxBoardH)));
+    state.previewWidth = clampedW;
+    state.previewHeight = clampedH;
+    previewBox.style.width = `${clampedW}px`;
+    previewBox.style.height = `${clampedH}px`;
+    layoutPreviewStage();
     drawPreviewGrid();
   }
 
-  // Edge & corner resize handles for #preview-box
+  // Edge & corner resize handles for #preview-box (1:1 per axis, no aspect jump or edge snap)
   let previewResize = null;
   previewBox.querySelectorAll('.preview-resize-handle').forEach((handle) => {
     handle.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      const rect = previewBox.getBoundingClientRect();
       const mode = handle.getAttribute('data-resize');
       previewResize = {
         mode,
         startX: e.clientX,
         startY: e.clientY,
-        startWidth: previewBox.getBoundingClientRect().width,
-        startImgHeight: previewImg.getBoundingClientRect().height || 140
+        startWidth: rect.width,
+        startHeight: rect.height
       };
+      state.previewCustomSized = true;
       try { handle.setPointerCapture(e.pointerId); } catch (_) {}
     });
   });
@@ -1385,24 +1627,18 @@
     if (!previewResize) return;
     const dx = e.clientX - previewResize.startX;
     const dy = e.clientY - previewResize.startY;
-    const img = state.sourceImage;
-    const aspect = img && (img.naturalWidth || img.width) && (img.naturalHeight || img.height)
-      ? (img.naturalWidth || img.width) / (img.naturalHeight || img.height)
-      : 1.5;
 
     let nextWidth = previewResize.startWidth;
+    let nextHeight = previewResize.startHeight;
     if (previewResize.mode === 'left') {
       nextWidth = previewResize.startWidth - dx;
     } else if (previewResize.mode === 'bottom') {
-      nextWidth = (previewResize.startImgHeight + dy) * aspect;
+      nextHeight = previewResize.startHeight + dy;
     } else {
-      const byX = previewResize.startWidth - dx;
-      const byY = (previewResize.startImgHeight + dy) * aspect;
-      nextWidth = Math.abs(byX - previewResize.startWidth) >= Math.abs(byY - previewResize.startWidth)
-        ? byX
-        : byY;
+      nextWidth = previewResize.startWidth - dx;
+      nextHeight = previewResize.startHeight + dy;
     }
-    applyPreviewWidth(nextWidth);
+    applyPreviewSize(nextWidth, nextHeight);
   });
 
   window.addEventListener('pointerup', () => {
