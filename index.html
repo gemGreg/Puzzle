@@ -47,7 +47,7 @@
       </div>
     </header>
 
-    <main id="board-container" class="board-container">
+    <main id="board-container" class="board-container" data-theme="wood-dark">
       <canvas id="puzzle-canvas"></canvas>
 
       <div id="welcome-overlay" class="overlay-card" hidden>
@@ -237,11 +237,11 @@
             <div class="option-theme-row" role="group" aria-label="Tło planszy">
               <span>Tło planszy:</span>
               <div id="opt-board-theme" class="theme-swatches">
-                <button class="theme-swatch active" type="button" data-theme="navy" title="Ciemny granat (domyślny)" aria-label="Ciemny granat" aria-pressed="true"></button>
+                <button class="theme-swatch" type="button" data-theme="navy" title="Ciemny granat" aria-label="Ciemny granat" aria-pressed="false"></button>
                 <button class="theme-swatch" type="button" data-theme="slate" title="Grafitowy szary" aria-label="Grafitowy szary" aria-pressed="false"></button>
                 <button class="theme-swatch" type="button" data-theme="felt" title="Zielone sukno" aria-label="Zielone sukno" aria-pressed="false"></button>
                 <button class="theme-swatch" type="button" data-theme="wood-light" title="Jasne drewno" aria-label="Jasne drewno" aria-pressed="false"></button>
-                <button class="theme-swatch" type="button" data-theme="wood-dark" title="Ciemne drewno" aria-label="Ciemne drewno" aria-pressed="false"></button>
+                <button class="theme-swatch active" type="button" data-theme="wood-dark" title="Ciemne drewno (domyślny)" aria-label="Ciemne drewno" aria-pressed="true"></button>
                 <button class="theme-swatch" type="button" data-theme="light" title="Jasny stół" aria-label="Jasny stół" aria-pressed="false"></button>
               </div>
             </div>

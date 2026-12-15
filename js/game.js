@@ -71,7 +71,7 @@
   const DEFAULT_LARGE_LOCK_MIN_PIECES = 5;
   const DEFAULT_WHEEL_COOLDOWN_MS = 1000;
   const DEFAULT_SNAP_MODE = 'standard';
-  const DEFAULT_BOARD_THEME = 'navy';
+  const DEFAULT_BOARD_THEME = 'wood-dark';
 
   const SNAP_MODES = {
     strict: { angleDeg: 5, distScale: 0.7, minPx: 7 },
@@ -94,7 +94,7 @@
   const WHEEL_ZOOM_STORAGE_KEY = 'puzzle_wheel_zoom_enabled';
   const WHEEL_COOLDOWN_STORAGE_KEY = 'puzzle_wheel_cooldown_ms';
   const SNAP_MODE_STORAGE_KEY = 'puzzle_snap_mode';
-  const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme';
+  const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme_v2';
 
   // Game State
   const state = {
@@ -748,7 +748,7 @@
     const viewH = boardContainer.clientHeight;
     const worldW = Math.max(1, gb.maxX - gb.minX);
     const worldH = Math.max(1, gb.maxY - gb.minY);
-    const padding = Math.max(72, Math.round(Math.min(viewW, viewH) * 0.11));
+    const padding = Math.max(88, Math.round(Math.min(viewW, viewH) * 0.145));
 
     const zoom = Math.min(
       1.25,
@@ -1000,8 +1000,8 @@
     };
     state.winCelebration = {
       startTime: performance.now(),
-      duration: 5000,
-      maxExpand: 0.15,
+      duration: 2500,
+      maxExpand: 0.30,
       startCam,
       targetCam: targetCam || startCam,
       camSettled: !smoothCameraGlide
@@ -2105,7 +2105,7 @@
         state.winCelebration = null;
       } else {
         if (!cel.camSettled && cel.targetCam) {
-          const camT = Math.min(1, elapsed / 550);
+          const camT = Math.min(1, elapsed / 300);
           const camEase = 1 - Math.pow(1 - camT, 3);
           state.camera.x = cel.startCam.x + (cel.targetCam.x - cel.startCam.x) * camEase;
           state.camera.y = cel.startCam.y + (cel.targetCam.y - cel.startCam.y) * camEase;
