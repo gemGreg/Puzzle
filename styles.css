@@ -316,6 +316,27 @@ html, body {
   height: 100%;
   overflow: hidden;
   background: radial-gradient(circle at 50% 45%, #222736 0%, var(--bg-board) 55%, var(--bg-deep) 100%);
+  transition: background 0.2s ease;
+}
+
+.board-container[data-theme="slate"] {
+  background: radial-gradient(circle at 50% 45%, #464e5e 0%, #373d4b 55%, #2a2f3b 100%);
+}
+
+.board-container[data-theme="felt"] {
+  background: radial-gradient(circle at 50% 45%, #214034 0%, #173026 55%, #10221b 100%);
+}
+
+.board-container[data-theme="wood-light"] {
+  background: radial-gradient(circle at 50% 45%, #c59b6d 0%, #ad8256 55%, #8f673f 100%);
+}
+
+.board-container[data-theme="wood-dark"] {
+  background: radial-gradient(circle at 50% 45%, #5c3d28 0%, #452d1d 55%, #301e12 100%);
+}
+
+.board-container[data-theme="light"] {
+  background: radial-gradient(circle at 50% 45%, #e2e8f0 0%, #cfd8e5 55%, #bdc7d6 100%);
 }
 
 #puzzle-canvas {
@@ -743,6 +764,76 @@ html, body {
 
 .option-range input[type="range"] {
   width: 112px;
+}
+
+.option-select-row,
+.option-theme-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.option-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--surface-solid);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  cursor: pointer;
+  outline: none;
+}
+
+.option-select:focus {
+  border-color: var(--accent);
+}
+
+.theme-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.theme-swatch:hover {
+  transform: scale(1.08);
+}
+
+.theme-swatch.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.35);
+}
+
+.theme-swatch[data-theme="navy"] { background: #1d2230; }
+.theme-swatch[data-theme="slate"] { background: #3e4656; }
+.theme-swatch[data-theme="felt"] { background: #1c3a2e; }
+.theme-swatch[data-theme="wood-light"] { background: #b78b5e; }
+.theme-swatch[data-theme="wood-dark"] { background: #4f3422; }
+.theme-swatch[data-theme="light"] { background: #d5dde8; }
+
+#confirm-modal {
+  z-index: 35;
+}
+
+.modal-actions-spread {
+  justify-content: space-between;
 }
 
 .btn-danger {

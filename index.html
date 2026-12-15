@@ -178,7 +178,7 @@
       <div id="confirm-modal" class="modal-backdrop" hidden>
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
           <h2 id="confirm-title">Zakończyć aktualną grę?</h2>
-          <p>Czy na pewno chcesz zakończyć aktualną grę?</p>
+          <p id="confirm-message">Czy na pewno chcesz zakończyć aktualną grę?</p>
           <div class="modal-actions">
             <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">Anuluj</button>
             <button id="btn-confirm-new-game" class="btn btn-danger" type="button">Tak, zakończ</button>
@@ -216,8 +216,38 @@
                 <span id="rotation-speed-label" class="range-value">1×</span>
               </span>
             </label>
+
+            <label class="range-label option-range" for="opt-wheel-cooldown" title="Opóźnienie blokujące przypadkowy obrót grupy po złączeniu lub zoom po zjechaniu z puzzla">
+              <span>Pauza po złączeniu / obrocie:</span>
+              <span class="option-range-controls">
+                <input id="opt-wheel-cooldown" type="range" min="0" max="1500" step="250" value="1000" />
+                <span id="opt-wheel-cooldown-label" class="range-value">1 s</span>
+              </span>
+            </label>
+
+            <label class="option-select-row" for="opt-snap-mode" title="Dopuszczalna różnica kąta i odległości przy łączeniu puzzli">
+              <span>Tolerancja łączenia puzzli:</span>
+              <select id="opt-snap-mode" class="option-select">
+                <option value="strict">Ścisła (5°)</option>
+                <option value="standard" selected>Standardowa (15°)</option>
+                <option value="easy">Łatwa (25°)</option>
+              </select>
+            </label>
+
+            <div class="option-theme-row" role="group" aria-label="Tło planszy">
+              <span>Tło planszy:</span>
+              <div id="opt-board-theme" class="theme-swatches">
+                <button class="theme-swatch active" type="button" data-theme="navy" title="Ciemny granat (domyślny)" aria-label="Ciemny granat" aria-pressed="true"></button>
+                <button class="theme-swatch" type="button" data-theme="slate" title="Grafitowy szary" aria-label="Grafitowy szary" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="felt" title="Zielone sukno" aria-label="Zielone sukno" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="wood-light" title="Jasne drewno" aria-label="Jasne drewno" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="wood-dark" title="Ciemne drewno" aria-label="Ciemne drewno" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="light" title="Jasny stół" aria-label="Jasny stół" aria-pressed="false"></button>
+              </div>
+            </div>
           </div>
-          <div class="modal-actions">
+          <div class="modal-actions modal-actions-spread">
+            <button id="btn-options-reset" class="btn btn-ghost" type="button">Przywróć domyślne</button>
             <button id="btn-options-done" class="btn btn-primary" type="button">Gotowe</button>
           </div>
         </div>

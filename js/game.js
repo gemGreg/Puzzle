@@ -47,28 +47,54 @@
   const btnWinAgain = document.getElementById('btn-win-again');
   const btnWinDismiss = document.getElementById('btn-win-dismiss');
   const confirmModal = document.getElementById('confirm-modal');
+  const confirmTitle = document.getElementById('confirm-title');
+  const confirmMessage = document.getElementById('confirm-message');
   const btnConfirmCancel = document.getElementById('btn-confirm-cancel');
   const btnConfirmNewGame = document.getElementById('btn-confirm-new-game');
   const btnOptions = document.getElementById('btn-options');
   const optionsModal = document.getElementById('options-modal');
   const btnOptionsClose = document.getElementById('btn-options-close');
   const btnOptionsDone = document.getElementById('btn-options-done');
+  const btnOptionsReset = document.getElementById('btn-options-reset');
   const optLockLargeUpright = document.getElementById('opt-lock-large-upright');
   const optLargeLockRow = document.getElementById('opt-large-lock-row');
   const optLargeLockMin = document.getElementById('opt-large-lock-min');
   const optWheelZoom = document.getElementById('opt-wheel-zoom');
+  const optWheelCooldown = document.getElementById('opt-wheel-cooldown');
+  const optWheelCooldownLabel = document.getElementById('opt-wheel-cooldown-label');
+  const optSnapMode = document.getElementById('opt-snap-mode');
+  const optBoardTheme = document.getElementById('opt-board-theme');
   const dropOverlay = document.getElementById('drop-overlay');
 
   const ROTATION_STEP_DEG = 5;
   const DEFAULT_ROTATION_SPEED_DEG = 20;
-  const ANGLE_SNAP_TOLERANCE_DEG = 15;
-  const PIECE_ROTATE_ZOOM_COOLDOWN_MS = 1000;
-  const SNAP_ROTATE_COOLDOWN_MS = 1000;
   const DEFAULT_LARGE_LOCK_MIN_PIECES = 5;
+  const DEFAULT_WHEEL_COOLDOWN_MS = 1000;
+  const DEFAULT_SNAP_MODE = 'standard';
+  const DEFAULT_BOARD_THEME = 'navy';
+
+  const SNAP_MODES = {
+    strict: { angleDeg: 5, distScale: 0.7, minPx: 7 },
+    standard: { angleDeg: 15, distScale: 1.0, minPx: 10 },
+    easy: { angleDeg: 25, distScale: 1.35, minPx: 14 }
+  };
+
+  const BOARD_THEMES = {
+    navy: { dotColor: 'rgba(255, 255, 255, 0.06)' },
+    slate: { dotColor: 'rgba(255, 255, 255, 0.08)' },
+    felt: { dotColor: 'rgba(255, 255, 255, 0.07)' },
+    'wood-light': { dotColor: 'rgba(42, 24, 10, 0.14)' },
+    'wood-dark': { dotColor: 'rgba(255, 240, 220, 0.08)' },
+    light: { dotColor: 'rgba(15, 23, 42, 0.12)' }
+  };
+
   const ROTATION_SPEED_STORAGE_KEY = 'puzzle_rotation_speed_deg_v2';
   const LARGE_LOCK_ENABLED_STORAGE_KEY = 'puzzle_large_lock_enabled';
   const LARGE_LOCK_MIN_STORAGE_KEY = 'puzzle_large_lock_min_pieces';
   const WHEEL_ZOOM_STORAGE_KEY = 'puzzle_wheel_zoom_enabled';
+  const WHEEL_COOLDOWN_STORAGE_KEY = 'puzzle_wheel_cooldown_ms';
+  const SNAP_MODE_STORAGE_KEY = 'puzzle_snap_mode';
+  const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme';
 
   // Game State
   const state = {
@@ -83,6 +109,9 @@
     lockLargeUpright: true,
     largeLockMinPieces: DEFAULT_LARGE_LOCK_MIN_PIECES,
     wheelZoomEnabled: true,
+    wheelCooldownMs: DEFAULT_WHEEL_COOLDOWN_MS,
+    snapMode: DEFAULT_SNAP_MODE,
+    boardTheme: DEFAULT_BOARD_THEME,
     groups: [],              // Array of { id, x, y, angleDeg, zIndex, pieces, localBounds }
     maxZ: 1,
     nextGroupId: 1,
@@ -798,7 +827,10 @@
   function trySnapAndMerge(dragGroup) {
     if (!state.puzzle) return false;
     const piecesById = state.puzzle.pieces;
-    const snapThreshold = Math.max(10, Math.min(28, state.puzzle.avgCellSize * 0.30));
+    const snapCfg = SNAP_MODES[state.snapMode] || SNAP_MODES[DEFAULT_SNAP_MODE];
+    const baseDist = Math.min(28, state.puzzle.avgCellSize * 0.30) * snapCfg.distScale;
+    const snapThreshold = Math.max(snapCfg.minPx, baseDist);
+    const snapAngleTol = snapCfg.angleDeg;
 
     // Find closest unmerged matching neighbor group
     let bestTarget = null;
@@ -812,7 +844,7 @@
         const neighbor = piecesById[nid];
         const neighborGroup = neighbor.group;
         if (!neighborGroup || neighborGroup === dragGroup) continue;
-        if (angularDistanceDeg(neighborGroup.angleDeg, dragGroup.angleDeg) > ANGLE_SNAP_TOLERANCE_DEG) continue;
+        if (angularDistanceDeg(neighborGroup.angleDeg, dragGroup.angleDeg) > snapAngleTol) continue;
 
         const posActual = localToWorld(dragGroup, piece.centerX, piece.centerY);
         const posExpected = localToWorld(neighborGroup, piece.centerX, piece.centerY);
@@ -870,7 +902,7 @@
           if (nid < 0) continue;
           const otherGroup = piecesById[nid].group;
           if (!otherGroup || otherGroup === bestTarget) continue;
-          if (angularDistanceDeg(otherGroup.angleDeg, bestTarget.angleDeg) > ANGLE_SNAP_TOLERANCE_DEG) continue;
+          if (angularDistanceDeg(otherGroup.angleDeg, bestTarget.angleDeg) > snapAngleTol) continue;
 
           const posActual = localToWorld(otherGroup, piece.centerX, piece.centerY);
           const posExpected = localToWorld(bestTarget, piece.centerX, piece.centerY);
@@ -1304,7 +1336,7 @@
       const world = screenToWorld(pos.x, pos.y);
       const targetGroup = state.dragGroup || findTopGroupAtWorld(world.x, world.y);
       if (targetGroup && !isLargeUprightGroup(targetGroup)) {
-        if (now - state.lastSnapMergeAt < SNAP_ROTATE_COOLDOWN_MS) {
+        if (state.wheelCooldownMs > 0 && now - state.lastSnapMergeAt < state.wheelCooldownMs) {
           state.lastPieceRotateWheelAt = now;
           return;
         }
@@ -1327,7 +1359,7 @@
     if (!state.wheelZoomEnabled) {
       return;
     }
-    if (now - state.lastPieceRotateWheelAt < PIECE_ROTATE_ZOOM_COOLDOWN_MS) {
+    if (state.wheelCooldownMs > 0 && now - state.lastPieceRotateWheelAt < state.wheelCooldownMs) {
       return;
     }
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -1457,6 +1489,61 @@
     }
   }
 
+  function applyWheelCooldown(rawMs, persist = true) {
+    const parsed = parseInt(rawMs, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(1500, Math.round(parsed / 250) * 250))
+      : DEFAULT_WHEEL_COOLDOWN_MS;
+    state.wheelCooldownMs = clamped;
+    optWheelCooldown.value = String(clamped);
+    const secs = clamped / 1000;
+    optWheelCooldownLabel.textContent = `${Number(secs.toFixed(2))} s`;
+    if (persist) {
+      try {
+        localStorage.setItem(WHEEL_COOLDOWN_STORAGE_KEY, String(clamped));
+      } catch (_) {}
+    }
+  }
+
+  function applySnapMode(modeKey, persist = true) {
+    const validKey = Object.prototype.hasOwnProperty.call(SNAP_MODES, modeKey) ? modeKey : DEFAULT_SNAP_MODE;
+    state.snapMode = validKey;
+    optSnapMode.value = validKey;
+    if (persist) {
+      try {
+        localStorage.setItem(SNAP_MODE_STORAGE_KEY, validKey);
+      } catch (_) {}
+    }
+  }
+
+  function applyBoardTheme(themeKey, persist = true) {
+    const validKey = Object.prototype.hasOwnProperty.call(BOARD_THEMES, themeKey) ? themeKey : DEFAULT_BOARD_THEME;
+    state.boardTheme = validKey;
+    boardContainer.dataset.theme = validKey;
+    const buttons = optBoardTheme.querySelectorAll('.theme-swatch');
+    for (let i = 0; i < buttons.length; i++) {
+      const isSelected = buttons[i].dataset.theme === validKey;
+      buttons[i].classList.toggle('active', isSelected);
+      buttons[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    }
+    state.needsRender = true;
+    if (persist) {
+      try {
+        localStorage.setItem(BOARD_THEME_STORAGE_KEY, validKey);
+      } catch (_) {}
+    }
+  }
+
+  function resetAllOptionsToDefaults() {
+    applyLockLargeUpright(true, true);
+    applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, true, true);
+    applyWheelZoomEnabled(true, true);
+    applyRotationSpeed(DEFAULT_ROTATION_SPEED_DEG, true);
+    applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, true);
+    applySnapMode(DEFAULT_SNAP_MODE, true);
+    applyBoardTheme(DEFAULT_BOARD_THEME, true);
+  }
+
   function loadStoredOptions() {
     loadStoredRotationSpeed();
     try {
@@ -1466,10 +1553,19 @@
       applyLargeLockMinPieces(minRaw === null ? DEFAULT_LARGE_LOCK_MIN_PIECES : minRaw, false, true);
       const wheelZoomRaw = localStorage.getItem(WHEEL_ZOOM_STORAGE_KEY);
       applyWheelZoomEnabled(wheelZoomRaw === null ? true : wheelZoomRaw === '1', false);
+      const cooldownRaw = localStorage.getItem(WHEEL_COOLDOWN_STORAGE_KEY);
+      applyWheelCooldown(cooldownRaw === null ? DEFAULT_WHEEL_COOLDOWN_MS : cooldownRaw, false);
+      const snapModeRaw = localStorage.getItem(SNAP_MODE_STORAGE_KEY);
+      applySnapMode(snapModeRaw === null ? DEFAULT_SNAP_MODE : snapModeRaw, false);
+      const themeRaw = localStorage.getItem(BOARD_THEME_STORAGE_KEY);
+      applyBoardTheme(themeRaw === null ? DEFAULT_BOARD_THEME : themeRaw, false);
     } catch (_) {
       applyLockLargeUpright(true, false);
       applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, false, true);
       applyWheelZoomEnabled(true, false);
+      applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, false);
+      applySnapMode(DEFAULT_SNAP_MODE, false);
+      applyBoardTheme(DEFAULT_BOARD_THEME, false);
     }
   }
 
@@ -1506,6 +1602,33 @@
 
   optWheelZoom.addEventListener('change', () => {
     applyWheelZoomEnabled(optWheelZoom.checked, true);
+  });
+
+  optWheelCooldown.addEventListener('input', () => {
+    applyWheelCooldown(optWheelCooldown.value, true);
+  });
+
+  optWheelCooldown.addEventListener('change', () => {
+    applyWheelCooldown(optWheelCooldown.value, true);
+  });
+
+  optSnapMode.addEventListener('change', () => {
+    applySnapMode(optSnapMode.value, true);
+  });
+
+  optBoardTheme.addEventListener('click', (e) => {
+    const btn = e.target.closest('.theme-swatch');
+    if (!btn || !btn.dataset.theme) return;
+    applyBoardTheme(btn.dataset.theme, true);
+  });
+
+  btnOptionsReset.addEventListener('click', () => {
+    openConfirmModal({
+      title: 'Przywrócić domyślne opcje?',
+      message: 'Czy na pewno chcesz przywrócić wszystkie opcje do wartości domyślnych?',
+      confirmLabel: 'Tak, przywróć',
+      onConfirm: resetAllOptionsToDefaults
+    });
   });
 
   welcomeToggleRotation.addEventListener('change', () => {
@@ -1562,20 +1685,38 @@
     state.needsRender = true;
   }
 
+  let pendingConfirmAction = null;
+
+  function openConfirmModal({ title, message, confirmLabel, onConfirm }) {
+    confirmTitle.textContent = title;
+    confirmMessage.textContent = message;
+    btnConfirmNewGame.textContent = confirmLabel;
+    pendingConfirmAction = onConfirm;
+    confirmModal.hidden = false;
+    btnConfirmCancel.focus();
+  }
+
+  function closeConfirmModal() {
+    confirmModal.hidden = true;
+    pendingConfirmAction = null;
+  }
+
   btnNewGame.addEventListener('click', () => {
     if (!state.puzzle) return;
     optionsModal.hidden = true;
-    confirmModal.hidden = false;
-    btnConfirmCancel.focus();
+    openConfirmModal({
+      title: 'Zakończyć aktualną grę?',
+      message: 'Czy na pewno chcesz zakończyć aktualną grę?',
+      confirmLabel: 'Tak, zakończ',
+      onConfirm: resetToWelcomeScreen
+    });
   });
 
-  btnConfirmCancel.addEventListener('click', () => {
-    confirmModal.hidden = true;
-  });
+  btnConfirmCancel.addEventListener('click', closeConfirmModal);
 
   confirmModal.addEventListener('click', (e) => {
     if (e.target === confirmModal) {
-      confirmModal.hidden = true;
+      closeConfirmModal();
     }
   });
 
@@ -1584,7 +1725,7 @@
   }
 
   btnOptions.addEventListener('click', () => {
-    confirmModal.hidden = true;
+    closeConfirmModal();
     optionsModal.hidden = false;
     btnOptionsDone.focus();
   });
@@ -1600,15 +1741,19 @@
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!optionsModal.hidden) {
+      if (!confirmModal.hidden) {
+        closeConfirmModal();
+      } else if (!optionsModal.hidden) {
         closeOptionsModal();
-      } else if (!confirmModal.hidden) {
-        confirmModal.hidden = true;
       }
     }
   });
 
-  btnConfirmNewGame.addEventListener('click', resetToWelcomeScreen);
+  btnConfirmNewGame.addEventListener('click', () => {
+    const action = pendingConfirmAction;
+    closeConfirmModal();
+    if (action) action();
+  });
 
   btnStartGame.addEventListener('click', commitPendingSetup);
   btnCancelSetup.addEventListener('click', cancelPendingSetup);
@@ -1850,7 +1995,8 @@
     const offsetX = ((state.camera.x % step) + step) % step;
     const offsetY = ((state.camera.y % step) + step) % step;
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    const themeCfg = BOARD_THEMES[state.boardTheme] || BOARD_THEMES[DEFAULT_BOARD_THEME];
+    ctx.fillStyle = themeCfg.dotColor;
     for (let x = offsetX; x < viewW; x += step) {
       for (let y = offsetY; y < viewH; y += step) {
         ctx.fillRect(x - 1, y - 1, 2, 2);
