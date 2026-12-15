@@ -118,12 +118,15 @@
     camera: { x: 0, y: 0, zoom: 1 },
     dragGroup: null,
     dragOffset: { x: 0, y: 0 },
+    dragStartScreen: { x: 0, y: 0 },
+    dragMovedPx: 0,
     isPanning: false,
     panButton: -1,
     panLast: { x: 0, y: 0 },
     lastPieceRotateWheelAt: -Infinity,
     lastSnapMergeAt: -Infinity,
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
+    winCelebration: null,    // { startTime, duration, maxExpand, startCam, targetCam, camSettled }
     startTime: 0,
     elapsedSeconds: 0,
     timerInterval: null,
@@ -437,6 +440,7 @@
     state.nextGroupId = 1;
     state.dragGroup = null;
     state.snapFlashes = [];
+    state.winCelebration = null;
     state.solved = false;
 
     scatterPieces(puzzle);
@@ -504,6 +508,7 @@
     state.nextGroupId = 1;
     state.dragGroup = null;
     state.snapFlashes = [];
+    state.winCelebration = null;
     state.solved = false;
     winBanner.hidden = true;
 
@@ -736,6 +741,28 @@
     state.needsRender = true;
   }
 
+  function computeSolvedCamera() {
+    if (!state.groups.length) return null;
+    const gb = getGroupWorldBounds(state.groups[0]);
+    const viewW = boardContainer.clientWidth;
+    const viewH = boardContainer.clientHeight;
+    const worldW = Math.max(1, gb.maxX - gb.minX);
+    const worldH = Math.max(1, gb.maxY - gb.minY);
+    const padding = Math.max(72, Math.round(Math.min(viewW, viewH) * 0.11));
+
+    const zoom = Math.min(
+      1.25,
+      Math.max(0.06, Math.min((viewW - padding * 2) / worldW, (viewH - padding * 2) / worldH))
+    );
+    const worldCenterX = (gb.minX + gb.maxX) / 2;
+    const worldCenterY = (gb.minY + gb.maxY) / 2;
+    return {
+      zoom,
+      x: viewW / 2 - worldCenterX * zoom,
+      y: viewH / 2 - worldCenterY * zoom
+    };
+  }
+
   function setZoomAt(newZoom, screenX, screenY) {
     const clamped = Math.min(6.0, Math.max(0.06, newZoom));
     const worldX = (screenX - state.camera.x) / state.camera.zoom;
@@ -963,15 +990,37 @@
     );
   }
 
+  function startWinCelebration(smoothCameraGlide = false) {
+    if (!state.puzzle || !state.solved || state.groups.length !== 1) return;
+    const targetCam = smoothCameraGlide ? computeSolvedCamera() : null;
+    const startCam = {
+      x: state.camera.x,
+      y: state.camera.y,
+      zoom: state.camera.zoom
+    };
+    state.winCelebration = {
+      startTime: performance.now(),
+      duration: 5000,
+      maxExpand: 0.15,
+      startCam,
+      targetCam: targetCam || startCam,
+      camSettled: !smoothCameraGlide
+    };
+    state.needsRender = true;
+  }
+
   function checkVictory() {
     if (!state.puzzle || state.solved) return;
     if (state.groups.length === 1) {
       state.solved = true;
       stopTimer();
       straightenGroupToUpright(state.groups[0]);
-      winDetails.textContent = `Połączono wszystkie ${state.puzzle.pieces.length} puzzli w czasie ${formatTime(state.elapsedSeconds)}.`;
-      winBanner.hidden = false;
-      state.needsRender = true;
+
+      previewBox.hidden = true;
+      btnPreview.classList.remove('active');
+      winBanner.hidden = true;
+
+      startWinCelebration(true);
     }
   }
 
@@ -1165,9 +1214,16 @@
           if (state.solved) {
             if (state.groups.length === 1) {
               straightenGroupToUpright(state.groups[0]);
+              const cam = computeSolvedCamera();
+              if (cam) {
+                state.camera.x = cam.x;
+                state.camera.y = cam.y;
+                state.camera.zoom = cam.zoom;
+              }
             }
-            winDetails.textContent = `Połączono wszystkie ${puzzle.pieces.length} puzzli w czasie ${formatTime(saved.elapsedSeconds || 0)}.`;
-            winBanner.hidden = false;
+            previewBox.hidden = true;
+            btnPreview.classList.remove('active');
+            winBanner.hidden = true;
           } else {
             winBanner.hidden = true;
           }
@@ -1240,6 +1296,8 @@
           x: world.x - hitGroup.x,
           y: world.y - hitGroup.y
         };
+        state.dragStartScreen = { x: pos.x, y: pos.y };
+        state.dragMovedPx = 0;
         bringGroupToFront(hitGroup);
         canvas.style.cursor = 'grabbing';
         try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1251,9 +1309,17 @@
   function releaseDraggedGroup() {
     if (!state.dragGroup) return false;
     const releasedGroup = state.dragGroup;
+    const wasClick = state.dragMovedPx <= 5;
     state.dragGroup = null;
-    canvas.style.cursor = 'grab';
-    trySnapAndMerge(releasedGroup);
+    if (state.solved) {
+      if (wasClick && state.winCelebration === null) {
+        startWinCelebration(false);
+      }
+      canvas.style.cursor = state.winCelebration ? 'default' : 'pointer';
+    } else {
+      canvas.style.cursor = 'grab';
+      trySnapAndMerge(releasedGroup);
+    }
     state.needsRender = true;
     return true;
   }
@@ -1289,6 +1355,10 @@
 
     if (state.dragGroup) {
       const world = screenToWorld(pos.x, pos.y);
+      state.dragMovedPx = Math.max(
+        state.dragMovedPx,
+        Math.hypot(pos.x - state.dragStartScreen.x, pos.y - state.dragStartScreen.y)
+      );
       state.dragGroup.x = world.x - state.dragOffset.x;
       state.dragGroup.y = world.y - state.dragOffset.y;
       state.needsRender = true;
@@ -1299,7 +1369,11 @@
     if (e.target === canvas) {
       const world = screenToWorld(pos.x, pos.y);
       const hover = findTopGroupAtWorld(world.x, world.y);
-      canvas.style.cursor = hover ? 'grab' : 'default';
+      if (hover) {
+        canvas.style.cursor = state.solved ? (state.winCelebration ? 'default' : 'pointer') : 'grab';
+      } else {
+        canvas.style.cursor = 'default';
+      }
     }
   });
 
@@ -1652,6 +1726,7 @@
     state.isPanning = false;
     state.panButton = -1;
     state.snapFlashes = [];
+    state.winCelebration = null;
     state.solved = false;
     state.previewGridEnabled = false;
     state.pendingSetup = null;
@@ -1704,6 +1779,10 @@
   btnNewGame.addEventListener('click', () => {
     if (!state.puzzle) return;
     optionsModal.hidden = true;
+    if (state.solved) {
+      resetToWelcomeScreen();
+      return;
+    }
     openConfirmModal({
       title: 'Zakończyć aktualną grę?',
       message: 'Czy na pewno chcesz zakończyć aktualną grę?',
@@ -2007,9 +2086,51 @@
   function render(now) {
     requestAnimationFrame(render);
 
-    const hasAnimations = state.snapFlashes.length > 0;
+    const hasAnimations = state.snapFlashes.length > 0 || state.winCelebration !== null;
     if (!state.needsRender && !hasAnimations) return;
     state.needsRender = false;
+
+    let celExpand = 0;
+    let celGlowAlpha = 0;
+    const cel = state.winCelebration;
+    if (cel) {
+      const elapsed = now - cel.startTime;
+      if (elapsed >= cel.duration) {
+        if (!cel.camSettled && cel.targetCam) {
+          state.camera.x = cel.targetCam.x;
+          state.camera.y = cel.targetCam.y;
+          state.camera.zoom = cel.targetCam.zoom;
+          updateZoomLabel();
+        }
+        state.winCelebration = null;
+      } else {
+        if (!cel.camSettled && cel.targetCam) {
+          const camT = Math.min(1, elapsed / 550);
+          const camEase = 1 - Math.pow(1 - camT, 3);
+          state.camera.x = cel.startCam.x + (cel.targetCam.x - cel.startCam.x) * camEase;
+          state.camera.y = cel.startCam.y + (cel.targetCam.y - cel.startCam.y) * camEase;
+          state.camera.zoom = cel.startCam.zoom + (cel.targetCam.zoom - cel.startCam.zoom) * camEase;
+          updateZoomLabel();
+          if (camT >= 1) {
+            cel.camSettled = true;
+          }
+        }
+        const t = Math.max(0, Math.min(1, elapsed / cel.duration));
+        if (t < 0.42) {
+          const u = t / 0.42;
+          celExpand = cel.maxExpand * (1 - Math.pow(1 - u, 3));
+        } else if (t < 0.58) {
+          celExpand = cel.maxExpand * (1 + 0.03 * Math.sin(((t - 0.42) / 0.16) * Math.PI));
+        } else if (t < 0.90) {
+          const u = (t - 0.58) / 0.32;
+          const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+          celExpand = cel.maxExpand * (1 - ease);
+        } else {
+          celExpand = 0;
+          celGlowAlpha = Math.sin(((t - 0.90) / 0.10) * Math.PI) * 0.85;
+        }
+      }
+    }
 
     const viewW = boardContainer.clientWidth;
     const viewH = boardContainer.clientHeight;
@@ -2042,15 +2163,19 @@
     const pieceScreenSize = state.puzzle.avgCellSize * state.camera.zoom;
     const detailedEdges = pieceScreenSize >= 20;
     const showInternalSeams = pieceScreenSize >= 12;
+    const boardCx = state.puzzle.boardW / 2;
+    const boardCy = state.puzzle.boardH / 2;
 
     for (let gi = 0; gi < state.groups.length; gi++) {
       const group = state.groups[gi];
+      const isCelebratingGroup = Boolean(state.winCelebration && state.groups.length === 1 && gi === 0);
       const wb = getGroupWorldBounds(group);
       if (
-        wb.maxX < viewMinX ||
+        !isCelebratingGroup &&
+        (wb.maxX < viewMinX ||
         wb.minX > viewMaxX ||
         wb.maxY < viewMinY ||
-        wb.minY > viewMaxY
+        wb.minY > viewMaxY)
       ) {
         continue;
       }
@@ -2066,10 +2191,11 @@
         },
         -group.angleDeg
       );
-      const gMinX = localViewBox.minX;
-      const gMinY = localViewBox.minY;
-      const gMaxX = localViewBox.maxX;
-      const gMaxY = localViewBox.maxY;
+      const invCullScale = (isCelebratingGroup && celExpand > 0) ? (1 / (1 + celExpand)) : 1;
+      const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale;
+      const gMinY = boardCy + (localViewBox.minY - boardCy) * invCullScale;
+      const gMaxX = boardCx + (localViewBox.maxX - boardCx) * invCullScale;
+      const gMaxY = boardCy + (localViewBox.maxY - boardCy) * invCullScale;
 
       // Collect only pieces visible inside the viewport
       const visiblePieces = [];
@@ -2084,17 +2210,26 @@
       if (!visiblePieces.length) continue;
 
       const angleRad = group.angleDeg * (Math.PI / 180);
+      const isExpanded = isCelebratingGroup && celExpand > 0.0005;
 
       // 1. Fast drop shadow pass in consistent world down-right direction
-      if (isDragged || pieceScreenSize >= 10) {
-        const shadowDx = isDragged ? 6 : 2.2;
-        const shadowDy = isDragged ? 10 : 3.4;
+      if (isDragged || isExpanded || pieceScreenSize >= 10) {
+        const shadowDx = isDragged ? 6 : (isExpanded ? 3.2 : 2.2);
+        const shadowDy = isDragged ? 10 : (isExpanded ? 4.8 : 3.4);
         ctx.save();
         ctx.translate(group.x + shadowDx, group.y + shadowDy);
         if (angleRad !== 0) ctx.rotate(angleRad);
-        ctx.fillStyle = isDragged ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.25)';
+        ctx.fillStyle = isDragged ? 'rgba(0, 0, 0, 0.42)' : (isExpanded ? 'rgba(0, 0, 0, 0.30)' : 'rgba(0, 0, 0, 0.25)');
         for (let pi = 0; pi < visiblePieces.length; pi++) {
-          ctx.fill(visiblePieces[pi].path);
+          const piece = visiblePieces[pi];
+          if (isExpanded) {
+            ctx.save();
+            ctx.translate((piece.centerX - boardCx) * celExpand, (piece.centerY - boardCy) * celExpand);
+            ctx.fill(piece.path);
+            ctx.restore();
+          } else {
+            ctx.fill(piece.path);
+          }
         }
         ctx.restore();
       }
@@ -2107,6 +2242,9 @@
       for (let pi = 0; pi < visiblePieces.length; pi++) {
         const piece = visiblePieces[pi];
         ctx.save();
+        if (isExpanded) {
+          ctx.translate((piece.centerX - boardCx) * celExpand, (piece.centerY - boardCy) * celExpand);
+        }
         ctx.clip(piece.path);
 
         // Expand blit rect slightly by 1.5px to avoid subpixel edge gaps
@@ -2133,28 +2271,62 @@
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      for (let pi = 0; pi < visiblePieces.length; pi++) {
-        const piece = visiblePieces[pi];
-        for (let s = 0; s < piece.sides.length; s++) {
-          const side = piece.sides[s];
-          const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
-
-          if (isConnected) {
-            if (showInternalSeams && piece.id < side.neighborId) {
-              ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
-              ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
-              ctx.stroke(side.edgePath);
-            }
-          } else {
-            if (detailedEdges || isDragged) {
-              ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+      if (isExpanded) {
+        const sepAlpha = Math.min(1, celExpand / 0.02);
+        for (let pi = 0; pi < visiblePieces.length; pi++) {
+          const piece = visiblePieces[pi];
+          ctx.save();
+          ctx.translate((piece.centerX - boardCx) * celExpand, (piece.centerY - boardCy) * celExpand);
+          for (let s = 0; s < piece.sides.length; s++) {
+            const side = piece.sides[s];
+            const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
+            const edgeFade = isConnected ? sepAlpha : 1;
+            if (detailedEdges) {
+              ctx.strokeStyle = `rgba(255, 255, 255, ${0.32 * edgeFade})`;
               ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
               ctx.stroke(side.edgePath);
             }
-
-            ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+            ctx.strokeStyle = `rgba(0, 0, 0, ${0.52 * edgeFade})`;
             ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
             ctx.stroke(side.edgePath);
+          }
+          ctx.restore();
+        }
+      } else {
+        for (let pi = 0; pi < visiblePieces.length; pi++) {
+          const piece = visiblePieces[pi];
+          for (let s = 0; s < piece.sides.length; s++) {
+            const side = piece.sides[s];
+            const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
+
+            if (isConnected) {
+              if (showInternalSeams && piece.id < side.neighborId) {
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+                ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
+                ctx.stroke(side.edgePath);
+              }
+              if (celGlowAlpha > 0 && piece.id < side.neighborId) {
+                ctx.strokeStyle = `rgba(110, 231, 183, ${celGlowAlpha * 0.65})`;
+                ctx.lineWidth = Math.max(1.8, 2.8 * invZoom);
+                ctx.stroke(side.edgePath);
+              }
+            } else {
+              if (detailedEdges || isDragged) {
+                ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+                ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+                ctx.stroke(side.edgePath);
+              }
+
+              ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+              ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
+              ctx.stroke(side.edgePath);
+
+              if (celGlowAlpha > 0) {
+                ctx.strokeStyle = `rgba(250, 204, 21, ${celGlowAlpha * 0.85})`;
+                ctx.lineWidth = Math.max(2.5, 4.0 * invZoom);
+                ctx.stroke(side.edgePath);
+              }
+            }
           }
         }
       }
