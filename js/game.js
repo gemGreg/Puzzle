@@ -128,6 +128,10 @@
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
     scatterAnims: [],        // [{ group, startTime, duration, prevX, prevY, prevAngleDeg, finalX, finalY, finalAngleDeg, tiltAxisX, tiltAxisY, popHeight }]
     winCelebration: null,    // { startTime, duration, maxExpand, startCam, targetCam, camSettled }
+    solvedHoverWorld: null,  // { x, y } world cursor position for post-win hover parting
+    solvedHoverStates: null, // Array of { amount, ox, oy, rotRad } per piece.id
+    solvedHoverAnimating: false,
+    solvedHoverLastTime: 0,
     startTime: 0,
     elapsedSeconds: 0,
     timerInterval: null,
@@ -443,6 +447,7 @@
     state.snapFlashes = [];
     state.scatterAnims = [];
     state.winCelebration = null;
+    resetSolvedHover();
     state.solved = false;
 
     scatterPieces(puzzle);
@@ -512,6 +517,7 @@
     state.snapFlashes = [];
     state.scatterAnims = [];
     state.winCelebration = null;
+    resetSolvedHover();
     state.solved = false;
     winBanner.hidden = true;
 
@@ -1014,8 +1020,16 @@
     );
   }
 
+  function resetSolvedHover() {
+    state.solvedHoverWorld = null;
+    state.solvedHoverStates = null;
+    state.solvedHoverAnimating = false;
+    state.solvedHoverLastTime = 0;
+  }
+
   function startWinCelebration(smoothCameraGlide = false) {
     if (!state.puzzle || !state.solved || state.groups.length !== 1) return;
+    resetSolvedHover();
     const targetCam = smoothCameraGlide ? computeSolvedCamera() : null;
     const startCam = {
       x: state.camera.x,
@@ -1208,6 +1222,7 @@
           state.dragGroup = null;
           state.snapFlashes = [];
           state.scatterAnims = [];
+          resetSolvedHover();
           state.solved = Boolean(saved.solved);
 
           const piecesById = puzzle.pieces;
@@ -1550,14 +1565,35 @@
       return;
     }
 
-    // Hover cursor feedback
+    // Hover cursor feedback & post-win parting wake
     if (e.target === canvas) {
       const world = screenToWorld(pos.x, pos.y);
+      if (state.solved && !state.winCelebration) {
+        state.solvedHoverWorld = world;
+        state.solvedHoverAnimating = true;
+        state.needsRender = true;
+      }
       const hover = findTopGroupAtWorld(world.x, world.y);
       if (hover) {
         canvas.style.cursor = state.solved ? (state.winCelebration ? 'default' : 'pointer') : 'grab';
       } else {
         canvas.style.cursor = 'default';
+      }
+    } else if (state.solvedHoverWorld) {
+      state.solvedHoverWorld = null;
+      if (state.solvedHoverStates) {
+        state.solvedHoverAnimating = true;
+        state.needsRender = true;
+      }
+    }
+  });
+
+  canvas.addEventListener('pointerleave', () => {
+    if (state.solvedHoverWorld) {
+      state.solvedHoverWorld = null;
+      if (state.solvedHoverStates) {
+        state.solvedHoverAnimating = true;
+        state.needsRender = true;
       }
     }
   });
@@ -1913,6 +1949,7 @@
     state.snapFlashes = [];
     state.scatterAnims = [];
     state.winCelebration = null;
+    resetSolvedHover();
     state.solved = false;
     state.previewGridEnabled = false;
     state.pendingSetup = null;
@@ -2303,6 +2340,89 @@
     targetCtx.translate(-piece.centerX, -piece.centerY);
   }
 
+  function updateSolvedHoverStates(now, group) {
+    if (!state.puzzle || !state.solved || state.winCelebration || !group) {
+      return;
+    }
+    const pieces = state.puzzle.pieces;
+    if (!state.solvedHoverStates || state.solvedHoverStates.length !== pieces.length) {
+      state.solvedHoverStates = new Array(pieces.length);
+      for (let i = 0; i < pieces.length; i++) {
+        state.solvedHoverStates[i] = { amount: 0, ox: 0, oy: 0, rotRad: 0 };
+      }
+    }
+
+    const dt = state.solvedHoverLastTime
+      ? Math.min(0.05, Math.max(0.001, (now - state.solvedHoverLastTime) / 1000))
+      : 0.016;
+    state.solvedHoverLastTime = now;
+
+    const hw = (!state.dragGroup && !state.isPanning) ? state.solvedHoverWorld : null;
+    const hoverLocal = hw ? worldToGroupLocal(group, hw.x, hw.y) : null;
+    const avgCell = state.puzzle.avgCellSize || 80;
+    const hoverRadius = Math.max(135, Math.min(420, avgCell * 1.5));
+    const pushDist = Math.max(22, avgCell * 0.28);
+    const openAlpha = 1 - Math.exp(-18 * dt);
+    const closeAlpha = 1 - Math.exp(-4.5 * dt);
+
+    let anyActive = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const piece = pieces[i];
+      const hs = state.solvedHoverStates[piece.id];
+      let tx = 0;
+      let ty = 0;
+      let tRotRad = 0;
+      let tAmount = 0;
+
+      if (hoverLocal) {
+        const dx = piece.centerX - hoverLocal.x;
+        const dy = piece.centerY - hoverLocal.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < hoverRadius) {
+          const falloff = Math.pow(1 - dist / hoverRadius, 1.4);
+          let ux;
+          let uy;
+          if (dist < 6) {
+            const fallbackAngle = piece.id * 2.39996;
+            ux = Math.cos(fallbackAngle);
+            uy = Math.sin(fallbackAngle);
+          } else {
+            ux = dx / dist;
+            uy = dy / dist;
+          }
+          tx = ux * pushDist * falloff;
+          ty = uy * pushDist * falloff;
+          tRotRad = (ux * 0.11 - uy * 0.06) * falloff;
+          tAmount = falloff;
+        }
+      }
+
+      const curMag = Math.hypot(hs.ox, hs.oy);
+      const tgtMag = Math.hypot(tx, ty);
+      const k = tgtMag >= curMag ? openAlpha : closeAlpha;
+      hs.ox += (tx - hs.ox) * k;
+      hs.oy += (ty - hs.oy) * k;
+      hs.rotRad += (tRotRad - hs.rotRad) * k;
+      hs.amount += (tAmount - hs.amount) * k;
+
+      if (Math.abs(hs.ox) > 0.15 || Math.abs(hs.oy) > 0.15 || Math.abs(hs.rotRad) > 0.001 || hs.amount > 0.002) {
+        anyActive = true;
+      } else {
+        hs.ox = 0;
+        hs.oy = 0;
+        hs.rotRad = 0;
+        hs.amount = 0;
+      }
+    }
+
+    if (!anyActive && !hoverLocal) {
+      state.solvedHoverAnimating = false;
+      state.solvedHoverLastTime = 0;
+    } else {
+      state.solvedHoverAnimating = anyActive || Boolean(hoverLocal);
+    }
+  }
+
   function applyGroup3DLift(targetCtx, group, scaleX, scaleY) {
     if (scaleX === 1 && scaleY === 1) return;
     const lb = group.localBounds;
@@ -2327,7 +2447,11 @@
       state.scatterAnims = activeScatter;
     }
 
-    const hasAnimations = state.snapFlashes.length > 0 || state.winCelebration !== null || state.scatterAnims.length > 0;
+    if (state.solved && !state.winCelebration && state.groups.length === 1 && (state.solvedHoverAnimating || state.solvedHoverWorld)) {
+      updateSolvedHoverStates(now, state.groups[0]);
+    }
+
+    const hasAnimations = state.snapFlashes.length > 0 || state.winCelebration !== null || state.scatterAnims.length > 0 || state.solvedHoverAnimating;
     if (!state.needsRender && !hasAnimations) return;
     state.needsRender = false;
 
@@ -2450,11 +2574,21 @@
         },
         -drawAngleDeg
       );
+      const isHoverPartingGroup = Boolean(
+        !isCelebratingGroup &&
+        state.solved &&
+        !state.winCelebration &&
+        state.groups.length === 1 &&
+        gi === 0 &&
+        state.solvedHoverAnimating &&
+        state.solvedHoverStates
+      );
       const invCullScale = (isCelebratingGroup && celActiveSpread && cel) ? (1 / (1 + cel.maxExpand * 1.35)) : 1;
-      const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale;
-      const gMinY = boardCy + (localViewBox.minY - boardCy) * invCullScale;
-      const gMaxX = boardCx + (localViewBox.maxX - boardCx) * invCullScale;
-      const gMaxY = boardCy + (localViewBox.maxY - boardCy) * invCullScale;
+      const hoverCullPad = isHoverPartingGroup ? Math.max(40, (state.puzzle.avgCellSize || 80) * 0.35) : 0;
+      const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale - hoverCullPad;
+      const gMinY = boardCy + (localViewBox.minY - boardCy) * invCullScale - hoverCullPad;
+      const gMaxX = boardCx + (localViewBox.maxX - boardCx) * invCullScale + hoverCullPad;
+      const gMaxY = boardCy + (localViewBox.maxY - boardCy) * invCullScale + hoverCullPad;
 
       // Collect only pieces visible inside the viewport
       const visiblePieces = [];
@@ -2469,9 +2603,10 @@
       if (!visiblePieces.length) continue;
 
       const angleRad = drawAngleDeg * (Math.PI / 180);
-      const isExpanded = isCelebratingGroup && celActiveSpread && cel && cel.pieceSeeds;
+      const isCelebrationSpread = isCelebratingGroup && celActiveSpread && cel && cel.pieceSeeds;
+      const isExpanded = isCelebrationSpread || isHoverPartingGroup;
       let pieceTransforms = null;
-      if (isExpanded) {
+      if (isCelebrationSpread) {
         pieceTransforms = new Array(visiblePieces.length);
         for (let pi = 0; pi < visiblePieces.length; pi++) {
           const piece = visiblePieces[pi];
@@ -2483,6 +2618,11 @@
             boardCx,
             boardCy
           );
+        }
+      } else if (isHoverPartingGroup) {
+        pieceTransforms = new Array(visiblePieces.length);
+        for (let pi = 0; pi < visiblePieces.length; pi++) {
+          pieceTransforms[pi] = state.solvedHoverStates[visiblePieces[pi].id];
         }
       }
 
