@@ -998,10 +998,26 @@
       y: state.camera.y,
       zoom: state.camera.zoom
     };
+    const pieces = state.puzzle.pieces;
+    const avgCell = state.puzzle.avgCellSize || 80;
+    const pieceSeeds = new Array(pieces.length);
+    for (let i = 0; i < pieces.length; i++) {
+      const sign = Math.random() < 0.5 ? -1 : 1;
+      const rotDeg = sign * (4 + Math.random() * 11);
+      pieceSeeds[i] = {
+        spreadScale: 0.78 + Math.random() * 0.50,
+        jitterX: (Math.random() - 0.5) * avgCell * 0.28,
+        jitterY: (Math.random() - 0.5) * avgCell * 0.28,
+        rotRad: rotDeg * (Math.PI / 180),
+        startDelay: Math.random() * 0.08,
+        endAt: 0.84 + Math.random() * 0.06
+      };
+    }
     state.winCelebration = {
       startTime: performance.now(),
       duration: 2500,
       maxExpand: 0.30,
+      pieceSeeds,
       startCam,
       targetCam: targetCam || startCam,
       camSettled: !smoothCameraGlide
@@ -2083,6 +2099,40 @@
     }
   }
 
+  function evalPieceCelebration(piece, seed, tNorm, maxExpand, boardCx, boardCy) {
+    if (!seed || tNorm >= seed.endAt) {
+      return { amount: 0, ox: 0, oy: 0, rotRad: 0 };
+    }
+    const span = Math.max(0.01, seed.endAt - seed.startDelay);
+    const u = Math.max(0, Math.min(1, (tNorm - seed.startDelay) / span));
+    let amount = 0;
+    if (u <= 0) {
+      amount = 0;
+    } else if (u < 0.44) {
+      const p = u / 0.44;
+      amount = 1 - Math.pow(1 - p, 3);
+    } else if (u < 0.62) {
+      amount = 1 + 0.03 * Math.sin(((u - 0.44) / 0.18) * Math.PI);
+    } else {
+      const p = (u - 0.62) / 0.38;
+      const ease = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+      amount = Math.max(0, 1 - ease);
+    }
+    const expand = maxExpand * amount * seed.spreadScale;
+    return {
+      amount,
+      ox: (piece.centerX - boardCx) * expand + seed.jitterX * amount,
+      oy: (piece.centerY - boardCy) * expand + seed.jitterY * amount,
+      rotRad: seed.rotRad * amount
+    };
+  }
+
+  function applyPieceCelebrationTransform(targetCtx, piece, xf) {
+    targetCtx.translate(piece.centerX + xf.ox, piece.centerY + xf.oy);
+    if (xf.rotRad) targetCtx.rotate(xf.rotRad);
+    targetCtx.translate(-piece.centerX, -piece.centerY);
+  }
+
   function render(now) {
     requestAnimationFrame(render);
 
@@ -2090,7 +2140,8 @@
     if (!state.needsRender && !hasAnimations) return;
     state.needsRender = false;
 
-    let celExpand = 0;
+    let celT = 0;
+    let celActiveSpread = false;
     let celGlowAlpha = 0;
     const cel = state.winCelebration;
     if (cel) {
@@ -2115,19 +2166,11 @@
             cel.camSettled = true;
           }
         }
-        const t = Math.max(0, Math.min(1, elapsed / cel.duration));
-        if (t < 0.42) {
-          const u = t / 0.42;
-          celExpand = cel.maxExpand * (1 - Math.pow(1 - u, 3));
-        } else if (t < 0.58) {
-          celExpand = cel.maxExpand * (1 + 0.03 * Math.sin(((t - 0.42) / 0.16) * Math.PI));
-        } else if (t < 0.90) {
-          const u = (t - 0.58) / 0.32;
-          const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
-          celExpand = cel.maxExpand * (1 - ease);
+        celT = Math.max(0, Math.min(1, elapsed / cel.duration));
+        if (celT < 0.90) {
+          celActiveSpread = true;
         } else {
-          celExpand = 0;
-          celGlowAlpha = Math.sin(((t - 0.90) / 0.10) * Math.PI) * 0.85;
+          celGlowAlpha = Math.sin(((celT - 0.90) / 0.10) * Math.PI) * 0.85;
         }
       }
     }
@@ -2191,7 +2234,7 @@
         },
         -group.angleDeg
       );
-      const invCullScale = (isCelebratingGroup && celExpand > 0) ? (1 / (1 + celExpand)) : 1;
+      const invCullScale = (isCelebratingGroup && celActiveSpread && cel) ? (1 / (1 + cel.maxExpand * 1.35)) : 1;
       const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale;
       const gMinY = boardCy + (localViewBox.minY - boardCy) * invCullScale;
       const gMaxX = boardCx + (localViewBox.maxX - boardCx) * invCullScale;
@@ -2210,12 +2253,27 @@
       if (!visiblePieces.length) continue;
 
       const angleRad = group.angleDeg * (Math.PI / 180);
-      const isExpanded = isCelebratingGroup && celExpand > 0.0005;
+      const isExpanded = isCelebratingGroup && celActiveSpread && cel && cel.pieceSeeds;
+      let pieceTransforms = null;
+      if (isExpanded) {
+        pieceTransforms = new Array(visiblePieces.length);
+        for (let pi = 0; pi < visiblePieces.length; pi++) {
+          const piece = visiblePieces[pi];
+          pieceTransforms[pi] = evalPieceCelebration(
+            piece,
+            cel.pieceSeeds[piece.id],
+            celT,
+            cel.maxExpand,
+            boardCx,
+            boardCy
+          );
+        }
+      }
 
       // 1. Fast drop shadow pass in consistent world down-right direction
       if (isDragged || isExpanded || pieceScreenSize >= 10) {
-        const shadowDx = isDragged ? 6 : (isExpanded ? 3.2 : 2.2);
-        const shadowDy = isDragged ? 10 : (isExpanded ? 4.8 : 3.4);
+        const shadowDx = isDragged ? 6 : (isExpanded ? 3.4 : 2.2);
+        const shadowDy = isDragged ? 10 : (isExpanded ? 5.2 : 3.4);
         ctx.save();
         ctx.translate(group.x + shadowDx, group.y + shadowDy);
         if (angleRad !== 0) ctx.rotate(angleRad);
@@ -2223,8 +2281,9 @@
         for (let pi = 0; pi < visiblePieces.length; pi++) {
           const piece = visiblePieces[pi];
           if (isExpanded) {
+            const xf = pieceTransforms[pi];
             ctx.save();
-            ctx.translate((piece.centerX - boardCx) * celExpand, (piece.centerY - boardCy) * celExpand);
+            if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
             ctx.fill(piece.path);
             ctx.restore();
           } else {
@@ -2243,7 +2302,8 @@
         const piece = visiblePieces[pi];
         ctx.save();
         if (isExpanded) {
-          ctx.translate((piece.centerX - boardCx) * celExpand, (piece.centerY - boardCy) * celExpand);
+          const xf = pieceTransforms[pi];
+          if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
         }
         ctx.clip(piece.path);
 
@@ -2272,14 +2332,23 @@
       ctx.lineJoin = 'round';
 
       if (isExpanded) {
-        const sepAlpha = Math.min(1, celExpand / 0.02);
         for (let pi = 0; pi < visiblePieces.length; pi++) {
           const piece = visiblePieces[pi];
+          const xf = pieceTransforms[pi];
+          const sepAlpha = Math.min(1, xf.amount / 0.12);
           ctx.save();
-          ctx.translate((piece.centerX - boardCx) * celExpand, (piece.centerY - boardCy) * celExpand);
+          if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
           for (let s = 0; s < piece.sides.length; s++) {
             const side = piece.sides[s];
             const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
+            if (isConnected && sepAlpha <= 0.01) {
+              if (showInternalSeams && piece.id < side.neighborId) {
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+                ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
+                ctx.stroke(side.edgePath);
+              }
+              continue;
+            }
             const edgeFade = isConnected ? sepAlpha : 1;
             if (detailedEdges) {
               ctx.strokeStyle = `rgba(255, 255, 255, ${0.32 * edgeFade})`;
