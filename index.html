@@ -53,6 +53,21 @@
     <main id="board-container" class="board-container" data-theme="wood-dark">
       <canvas id="puzzle-canvas"></canvas>
 
+      <div id="zoom-dock" class="zoom-dock" hidden>
+        <button id="btn-wheel-zoom-lock" class="zoom-lock-btn" type="button" aria-pressed="false" title="Przybliżanie kółkiem aktywne — kliknij, aby zablokować i pokazać suwak" aria-label="Przybliżanie kółkiem aktywne — kliknij, aby zablokować i pokazać suwak">
+          <svg class="zoom-lock-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5"></circle>
+            <line x1="20" y1="20" x2="15.3" y2="15.3"></line>
+            <line class="zoom-lock-slash" x1="3.5" y1="3.5" x2="20.5" y2="20.5"></line>
+          </svg>
+        </button>
+        <div id="zoom-slider-wrap" class="zoom-slider-wrap" hidden>
+          <span class="zoom-slider-sign" aria-hidden="true">+</span>
+          <input id="vertical-zoom-slider" class="vertical-zoom-slider" type="range" min="0" max="1000" step="1" value="611" aria-label="Powiększenie ekranu" data-i18n-aria="zoomSliderAria" />
+          <span class="zoom-slider-sign" aria-hidden="true">−</span>
+        </div>
+      </div>
+
       <div id="welcome-overlay" class="overlay-card" hidden>
         <div class="welcome-icon" aria-hidden="true">
           <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">

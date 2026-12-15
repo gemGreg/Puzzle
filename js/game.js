@@ -31,6 +31,10 @@
   const btnZoomIn = document.getElementById('btn-zoom-in');
   const btnZoomOut = document.getElementById('btn-zoom-out');
   const zoomLabel = document.getElementById('zoom-label');
+  const zoomDock = document.getElementById('zoom-dock');
+  const btnWheelZoomLock = document.getElementById('btn-wheel-zoom-lock');
+  const zoomSliderWrap = document.getElementById('zoom-slider-wrap');
+  const verticalZoomSlider = document.getElementById('vertical-zoom-slider');
 
   const statsPanel = document.getElementById('stats-panel');
   const statPieces = document.getElementById('stat-pieces');
@@ -519,6 +523,7 @@
 
     winBanner.hidden = true;
     welcomeOverlay.hidden = false;
+    if (zoomDock) zoomDock.hidden = true;
     welcomeOverlay.classList.add('setup-with-preview');
     btnStartGame.hidden = false;
     btnWelcomeChoose.textContent = tr('changeImageBtn');
@@ -565,6 +570,7 @@
 
     winBanner.hidden = true;
     statsPanel.hidden = false;
+    if (zoomDock) zoomDock.hidden = false;
     btnNewGame.disabled = false;
     btnPreview.disabled = false;
     btnPreviewGrid.disabled = false;
@@ -612,6 +618,7 @@
     if (!state.pendingSetup) return;
     state.pendingSetup = null;
     welcomeOverlay.hidden = true;
+    if (zoomDock && state.puzzle) zoomDock.hidden = false;
     welcomeOverlay.classList.remove('setup-with-preview');
     btnStartGame.hidden = true;
     btnCancelSetup.hidden = true;
@@ -1358,8 +1365,25 @@
     scheduleSave(300);
   }
 
+  const ZOOM_SLIDER_MIN = 0.06;
+  const ZOOM_SLIDER_MAX = 6.0;
+  const ZOOM_SLIDER_LOG_RATIO = Math.log(ZOOM_SLIDER_MAX / ZOOM_SLIDER_MIN);
+
+  function zoomToSliderValue(zoom) {
+    const clamped = Math.min(ZOOM_SLIDER_MAX, Math.max(ZOOM_SLIDER_MIN, zoom));
+    return Math.round((Math.log(clamped / ZOOM_SLIDER_MIN) / ZOOM_SLIDER_LOG_RATIO) * 1000);
+  }
+
+  function sliderValueToZoom(val) {
+    const t = Math.min(1, Math.max(0, Number(val) / 1000));
+    return ZOOM_SLIDER_MIN * Math.exp(t * ZOOM_SLIDER_LOG_RATIO);
+  }
+
   function updateZoomLabel() {
     zoomLabel.textContent = `${Math.round(state.camera.zoom * 100)}%`;
+    if (verticalZoomSlider) {
+      verticalZoomSlider.value = String(zoomToSliderValue(state.camera.zoom));
+    }
   }
 
   function screenToWorld(sx, sy) {
@@ -1748,11 +1772,13 @@
   async function restoreSavedGame() {
     if (!PuzzleStorage) {
       welcomeOverlay.hidden = false;
+    if (zoomDock) zoomDock.hidden = true;
       return;
     }
     const saved = await PuzzleStorage.load();
     if (!saved || !saved.imageDataUrl || !saved.puzzle || !Array.isArray(saved.groups)) {
       welcomeOverlay.hidden = false;
+    if (zoomDock) zoomDock.hidden = true;
       return;
     }
 
@@ -1857,6 +1883,7 @@
           previewImg.src = resolvedUrl;
           welcomeOverlay.hidden = true;
           statsPanel.hidden = false;
+          if (zoomDock) zoomDock.hidden = false;
           btnNewGame.disabled = false;
           btnPreview.disabled = false;
           btnPreviewGrid.disabled = false;
@@ -1889,11 +1916,13 @@
           state.needsRender = true;
         } catch (_) {
           welcomeOverlay.hidden = false;
+    if (zoomDock) zoomDock.hidden = true;
         }
       });
     };
     img.onerror = () => {
       welcomeOverlay.hidden = false;
+    if (zoomDock) zoomDock.hidden = true;
       PuzzleStorage.clear();
     };
     img.src = saved.imageDataUrl;
@@ -3985,10 +4014,28 @@
     }
   }
 
+  function syncZoomDockState() {
+    const locked = !state.wheelZoomEnabled;
+    if (btnWheelZoomLock) {
+      btnWheelZoomLock.classList.toggle('locked', locked);
+      btnWheelZoomLock.setAttribute('aria-pressed', locked ? 'true' : 'false');
+      const tip = tr(locked ? 'zoomLockLockedTitle' : 'zoomLockActiveTitle');
+      btnWheelZoomLock.title = tip;
+      btnWheelZoomLock.setAttribute('aria-label', tip);
+    }
+    if (zoomSliderWrap) {
+      zoomSliderWrap.hidden = !locked;
+    }
+    if (verticalZoomSlider) {
+      verticalZoomSlider.value = String(zoomToSliderValue(state.camera.zoom));
+    }
+  }
+
   function applyWheelZoomEnabled(enabled, persist = true) {
     state.wheelZoomEnabled = Boolean(enabled);
     optWheelZoom.checked = state.wheelZoomEnabled;
     updateWheelHintText();
+    syncZoomDockState();
     if (persist) {
       try {
         localStorage.setItem(WHEEL_ZOOM_STORAGE_KEY, state.wheelZoomEnabled ? '1' : '0');
@@ -4103,6 +4150,7 @@
   function refreshDynamicI18nTexts() {
     updateStats();
     updateWheelHintText();
+    syncZoomDockState();
     if (state.pendingSetup && state.pendingSetup.puzzle) {
       const p = state.pendingSetup.puzzle;
       setupGridInfo.textContent = tr('gridPreviewFmt', {
@@ -4329,6 +4377,7 @@
     btnZoomOut.disabled = true;
 
     welcomeOverlay.hidden = false;
+    if (zoomDock) zoomDock.hidden = true;
     if (PuzzleStorage) {
       PuzzleStorage.clear();
     }
@@ -4767,6 +4816,28 @@
   btnZoomOut.addEventListener('click', () => {
     setZoomAt(state.camera.zoom / 1.2, boardContainer.clientWidth / 2, boardContainer.clientHeight / 2);
   });
+
+  if (zoomDock) {
+    zoomDock.addEventListener('pointerdown', (e) => e.stopPropagation());
+    zoomDock.addEventListener('mousedown', (e) => e.stopPropagation());
+  }
+
+  if (btnWheelZoomLock) {
+    btnWheelZoomLock.addEventListener('click', () => {
+      applyWheelZoomEnabled(!state.wheelZoomEnabled, true);
+    });
+  }
+
+  if (verticalZoomSlider) {
+    verticalZoomSlider.addEventListener('input', () => {
+      if (!state.puzzle) return;
+      setZoomAt(
+        sliderValueToZoom(verticalZoomSlider.value),
+        boardContainer.clientWidth / 2,
+        boardContainer.clientHeight / 2
+      );
+    });
+  }
 
   // =========================================================================
   // Renderer

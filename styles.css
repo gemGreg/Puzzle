@@ -586,6 +586,98 @@ html, body {
   border-color: rgba(255, 255, 255, 0.8);
 }
 
+.zoom-dock {
+  position: absolute;
+  left: 16px;
+  top: max(16px, calc(50% - 184px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 26px;
+  background: rgba(24, 30, 42, 0.86);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  z-index: 14;
+}
+
+.zoom-dock[hidden] {
+  display: none !important;
+}
+
+.zoom-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.zoom-lock-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.zoom-lock-btn:active {
+  transform: scale(0.95);
+}
+
+.zoom-lock-btn .zoom-lock-slash {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.zoom-lock-btn.locked {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fca5a5;
+}
+
+.zoom-lock-btn.locked .zoom-lock-slash {
+  opacity: 1;
+  stroke: #f87171;
+  stroke-width: 2.4;
+}
+
+.zoom-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px 6px;
+}
+
+.zoom-slider-wrap[hidden] {
+  display: none !important;
+}
+
+.zoom-slider-sign {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.vertical-zoom-slider {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  -webkit-appearance: slider-vertical;
+  appearance: auto;
+  width: 32px;
+  height: 240px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .win-banner {
   position: absolute;
   top: 50%;
