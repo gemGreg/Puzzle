@@ -126,6 +126,7 @@
     lastPieceRotateWheelAt: -Infinity,
     lastSnapMergeAt: -Infinity,
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
+    scatterAnims: [],        // [{ group, startTime, duration, prevX, prevY, prevAngleDeg, finalX, finalY, finalAngleDeg, tiltAxisX, tiltAxisY, popHeight }]
     winCelebration: null,    // { startTime, duration, maxExpand, startCam, targetCam, camSettled }
     startTime: 0,
     elapsedSeconds: 0,
@@ -440,6 +441,7 @@
     state.nextGroupId = 1;
     state.dragGroup = null;
     state.snapFlashes = [];
+    state.scatterAnims = [];
     state.winCelebration = null;
     state.solved = false;
 
@@ -508,6 +510,7 @@
     state.nextGroupId = 1;
     state.dragGroup = null;
     state.snapFlashes = [];
+    state.scatterAnims = [];
     state.winCelebration = null;
     state.solved = false;
     winBanner.hidden = true;
@@ -1045,6 +1048,7 @@
     if (!state.puzzle || state.solved) return;
     if (state.groups.length === 1) {
       state.solved = true;
+      state.scatterAnims = [];
       stopTimer();
       straightenGroupToUpright(state.groups[0]);
 
@@ -1198,6 +1202,7 @@
           state.nextGroupId = saved.nextGroupId || 1;
           state.dragGroup = null;
           state.snapFlashes = [];
+          state.scatterAnims = [];
           state.solved = Boolean(saved.solved);
 
           const piecesById = puzzle.pieces;
@@ -1302,6 +1307,125 @@
     }
   });
 
+  function shortestAngleDeltaDeg(fromDeg, toDeg) {
+    return ((toDeg - fromDeg + 540) % 360) - 180;
+  }
+
+  function evalScatterAnimPose(anim, now) {
+    const t = Math.max(0, Math.min(1, (now - anim.startTime) / anim.duration));
+    const ease = 1 - Math.pow(1 - t, 3);
+    const curX = anim.prevX + (anim.finalX - anim.prevX) * ease;
+    const curY = anim.prevY + (anim.finalY - anim.prevY) * ease;
+    const deltaDeg = shortestAngleDeltaDeg(anim.prevAngleDeg, anim.finalAngleDeg);
+    const curAngleDeg = normalizeAngleDeg(anim.prevAngleDeg + deltaDeg * ease);
+    const lift = Math.sin(t * Math.PI) * anim.popHeight;
+    const liftScale = 1 + 0.075 * lift;
+    return {
+      t,
+      x: curX,
+      y: curY,
+      angleDeg: curAngleDeg,
+      lift,
+      scaleX: liftScale * (1 - 0.16 * lift * anim.tiltAxisX),
+      scaleY: liftScale * (1 - 0.16 * lift * anim.tiltAxisY)
+    };
+  }
+
+  function settleScatterAnimForGroup(group, now) {
+    for (let i = state.scatterAnims.length - 1; i >= 0; i--) {
+      const anim = state.scatterAnims[i];
+      if (anim.group === group) {
+        const pose = evalScatterAnimPose(anim, now);
+        group.x = pose.x;
+        group.y = pose.y;
+        group.angleDeg = pose.angleDeg;
+        state.scatterAnims.splice(i, 1);
+      }
+    }
+  }
+
+  function nudgeOverlappingGroupsOnPickup(pickedGroup) {
+    if (!state.puzzle || state.solved || !pickedGroup) return;
+    const now = performance.now();
+    const pickedBounds = getGroupWorldBounds(pickedGroup);
+    const pickedW = Math.max(1, pickedBounds.maxX - pickedBounds.minX);
+    const pickedH = Math.max(1, pickedBounds.maxY - pickedBounds.minY);
+    const pickedCx = (pickedBounds.minX + pickedBounds.maxX) / 2;
+    const pickedCy = (pickedBounds.minY + pickedBounds.maxY) / 2;
+    const pickedZ = pickedGroup.zIndex;
+    const avgCell = state.puzzle.avgCellSize || 80;
+
+    const candidates = [];
+    for (let i = 0; i < state.groups.length; i++) {
+      const other = state.groups[i];
+      if (other === pickedGroup || other.zIndex <= pickedZ) continue;
+      if (other.pieces.length >= 4 || isLargeUprightGroup(other)) continue;
+
+      const ob = getGroupWorldBounds(other);
+      const ow = Math.min(pickedBounds.maxX, ob.maxX) - Math.max(pickedBounds.minX, ob.minX);
+      const oh = Math.min(pickedBounds.maxY, ob.maxY) - Math.max(pickedBounds.minY, ob.minY);
+      if (ow <= 4 || oh <= 4) continue;
+
+      const otherW = Math.max(1, ob.maxX - ob.minX);
+      const otherH = Math.max(1, ob.maxY - ob.minY);
+      const minArea = Math.min(pickedW * pickedH, otherW * otherH);
+      const overlapRatio = (ow * oh) / Math.max(1, minArea);
+      if (overlapRatio < 0.06) continue;
+
+      const ocx = (ob.minX + ob.maxX) / 2;
+      const ocy = (ob.minY + ob.maxY) / 2;
+      const distSq = (ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy);
+      candidates.push({ other, distSq });
+    }
+
+    if (!candidates.length) return;
+    candidates.sort((a, b) => a.distSq - b.distSq);
+
+    const limit = Math.min(10, candidates.length);
+    for (let i = 0; i < limit; i++) {
+      const c = candidates[i];
+      const other = c.other;
+      settleScatterAnimForGroup(other, now);
+
+      const ob = getGroupWorldBounds(other);
+      const ocx = (ob.minX + ob.maxX) / 2;
+      const ocy = (ob.minY + ob.maxY) / 2;
+      const prevX = other.x;
+      const prevY = other.y;
+      const prevAngleDeg = other.angleDeg;
+
+      let baseAngle = Math.atan2(ocy - pickedCy, ocx - pickedCx);
+      if ((ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy) < 9) {
+        baseAngle = Math.random() * Math.PI * 2;
+      }
+      const pushAngle = baseAngle + (Math.random() - 0.5) * 0.65;
+      const pushDist = avgCell * 0.30 * (0.8 + Math.random() * 0.55);
+
+      if (state.rotationEnabled && other.pieces.length === 1) {
+        const deltaDeg = (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 8);
+        rotateGroupAroundWorldPoint(other, ocx, ocy, deltaDeg, false);
+      }
+      other.x += Math.cos(pushAngle) * pushDist;
+      other.y += Math.sin(pushAngle) * pushDist;
+
+      state.scatterAnims.push({
+        group: other,
+        startTime: now,
+        duration: 380 + Math.random() * 110,
+        prevX,
+        prevY,
+        prevAngleDeg,
+        finalX: other.x,
+        finalY: other.y,
+        finalAngleDeg: other.angleDeg,
+        tiltAxisX: Math.random() * 0.85 + 0.15,
+        tiltAxisY: Math.random() * 0.85 + 0.15,
+        popHeight: 1.0
+      });
+    }
+    scheduleSave(300);
+  }
+
   canvas.addEventListener('pointerdown', (e) => {
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
@@ -1323,6 +1447,8 @@
       const world = screenToWorld(pos.x, pos.y);
       const hitGroup = findTopGroupAtWorld(world.x, world.y);
       if (hitGroup) {
+        settleScatterAnimForGroup(hitGroup, performance.now());
+        nudgeOverlappingGroupsOnPickup(hitGroup);
         state.dragGroup = hitGroup;
         state.dragOffset = {
           x: world.x - hitGroup.x,
@@ -1758,6 +1884,7 @@
     state.isPanning = false;
     state.panButton = -1;
     state.snapFlashes = [];
+    state.scatterAnims = [];
     state.winCelebration = null;
     state.solved = false;
     state.previewGridEnabled = false;
@@ -2149,10 +2276,31 @@
     targetCtx.translate(-piece.centerX, -piece.centerY);
   }
 
+  function applyGroup3DLift(targetCtx, group, scaleX, scaleY) {
+    if (scaleX === 1 && scaleY === 1) return;
+    const lb = group.localBounds;
+    const lCx = (lb.minX + lb.maxX) / 2;
+    const lCy = (lb.minY + lb.maxY) / 2;
+    targetCtx.translate(lCx, lCy);
+    targetCtx.scale(scaleX, scaleY);
+    targetCtx.translate(-lCx, -lCy);
+  }
+
   function render(now) {
     requestAnimationFrame(render);
 
-    const hasAnimations = state.snapFlashes.length > 0 || state.winCelebration !== null;
+    if (state.scatterAnims.length) {
+      const activeScatter = [];
+      for (let i = 0; i < state.scatterAnims.length; i++) {
+        const anim = state.scatterAnims[i];
+        if (now - anim.startTime < anim.duration) {
+          activeScatter.push(anim);
+        }
+      }
+      state.scatterAnims = activeScatter;
+    }
+
+    const hasAnimations = state.snapFlashes.length > 0 || state.winCelebration !== null || state.scatterAnims.length > 0;
     if (!state.needsRender && !hasAnimations) return;
     state.needsRender = false;
 
@@ -2224,13 +2372,38 @@
     const showInternalSeams = pieceScreenSize >= 12;
     const boardCx = state.puzzle.boardW / 2;
     const boardCy = state.puzzle.boardH / 2;
+    let scatterMap = null;
+    if (state.scatterAnims.length) {
+      scatterMap = new Map();
+      for (let si = 0; si < state.scatterAnims.length; si++) {
+        scatterMap.set(state.scatterAnims[si].group.id, state.scatterAnims[si]);
+      }
+    }
 
     for (let gi = 0; gi < state.groups.length; gi++) {
       const group = state.groups[gi];
       const isCelebratingGroup = Boolean(state.winCelebration && state.groups.length === 1 && gi === 0);
+      const scatterAnim = scatterMap ? scatterMap.get(group.id) : null;
+      let drawX = group.x;
+      let drawY = group.y;
+      let drawAngleDeg = group.angleDeg;
+      let scatterLift = 0;
+      let scatterScaleX = 1;
+      let scatterScaleY = 1;
+      if (scatterAnim) {
+        const pose = evalScatterAnimPose(scatterAnim, now);
+        drawX = pose.x;
+        drawY = pose.y;
+        drawAngleDeg = pose.angleDeg;
+        scatterLift = pose.lift;
+        scatterScaleX = pose.scaleX;
+        scatterScaleY = pose.scaleY;
+      }
+
       const wb = getGroupWorldBounds(group);
       if (
         !isCelebratingGroup &&
+        !scatterAnim &&
         (wb.maxX < viewMinX ||
         wb.minX > viewMaxX ||
         wb.maxY < viewMinY ||
@@ -2243,12 +2416,12 @@
       // Map viewport world AABB into group-local bounds for fast piece culling
       const localViewBox = getRotatedBounds(
         {
-          minX: viewMinX - group.x,
-          minY: viewMinY - group.y,
-          maxX: viewMaxX - group.x,
-          maxY: viewMaxY - group.y
+          minX: viewMinX - drawX,
+          minY: viewMinY - drawY,
+          maxX: viewMaxX - drawX,
+          maxY: viewMaxY - drawY
         },
-        -group.angleDeg
+        -drawAngleDeg
       );
       const invCullScale = (isCelebratingGroup && celActiveSpread && cel) ? (1 / (1 + cel.maxExpand * 1.35)) : 1;
       const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale;
@@ -2268,7 +2441,7 @@
       }
       if (!visiblePieces.length) continue;
 
-      const angleRad = group.angleDeg * (Math.PI / 180);
+      const angleRad = drawAngleDeg * (Math.PI / 180);
       const isExpanded = isCelebratingGroup && celActiveSpread && cel && cel.pieceSeeds;
       let pieceTransforms = null;
       if (isExpanded) {
@@ -2287,13 +2460,15 @@
       }
 
       // 1. Fast drop shadow pass in consistent world down-right direction
-      if (isDragged || isExpanded || pieceScreenSize >= 10) {
-        const shadowDx = isDragged ? 6 : (isExpanded ? 3.4 : 2.2);
-        const shadowDy = isDragged ? 10 : (isExpanded ? 5.2 : 3.4);
+      if (isDragged || isExpanded || scatterLift > 0.001 || pieceScreenSize >= 10) {
+        const shadowDx = isDragged ? 6 : (isExpanded ? 3.4 : (2.2 + 10 * scatterLift));
+        const shadowDy = isDragged ? 10 : (isExpanded ? 5.2 : (3.4 + 15 * scatterLift));
         ctx.save();
-        ctx.translate(group.x + shadowDx, group.y + shadowDy);
+        ctx.translate(drawX + shadowDx, drawY + shadowDy);
         if (angleRad !== 0) ctx.rotate(angleRad);
-        ctx.fillStyle = isDragged ? 'rgba(0, 0, 0, 0.42)' : (isExpanded ? 'rgba(0, 0, 0, 0.30)' : 'rgba(0, 0, 0, 0.25)');
+        if (scatterLift > 0.001) applyGroup3DLift(ctx, group, scatterScaleX, scatterScaleY);
+        const shadowAlpha = isDragged ? 0.42 : (isExpanded ? 0.30 : (0.25 + 0.14 * scatterLift));
+        ctx.fillStyle = `rgba(0, 0, 0, ${shadowAlpha})`;
         for (let pi = 0; pi < visiblePieces.length; pi++) {
           const piece = visiblePieces[pi];
           if (isExpanded) {
@@ -2310,8 +2485,9 @@
       }
 
       ctx.save();
-      ctx.translate(group.x, group.y);
+      ctx.translate(drawX, drawY);
       if (angleRad !== 0) ctx.rotate(angleRad);
+      if (scatterLift > 0.001) applyGroup3DLift(ctx, group, scatterScaleX, scatterScaleY);
 
       // 2. Clipped image fill pass
       for (let pi = 0; pi < visiblePieces.length; pi++) {
