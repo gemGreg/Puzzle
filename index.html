@@ -15,6 +15,9 @@
         <button id="btn-new-game" class="btn btn-secondary" type="button" disabled title="Zakończ aktualną grę i wróć do ekranu startowego" data-i18n="newGameBtn" data-i18n-title="newGameTitle">
           Nowa gra
         </button>
+        <button id="btn-shuffle" class="btn btn-ghost" type="button" disabled title="Przemieszaj luźne puzzle na widocznym obszarze" data-i18n="shuffleBtn" data-i18n-title="shuffleTitle">
+          Przemieszaj
+        </button>
       </div>
 
       <div class="toolbar-group toolbar-stats" id="stats-panel" hidden>
@@ -228,8 +231,13 @@
             </label>
 
             <label class="checkbox-label option-checkbox" for="opt-flip-enabled" title="Losuje część puzzli spodem do góry i pozwala im przewracać się przy podnoszeniu innych elementów" data-i18n-title="optFlipEnabledTitle">
-              <input id="opt-flip-enabled" type="checkbox" />
+              <input id="opt-flip-enabled" type="checkbox" checked />
               <span data-i18n="optFlipEnabledLabel">Przewracanie puzzli do góry nogami</span>
+            </label>
+
+            <label class="checkbox-label option-checkbox" for="opt-physics-3d" title="Wyłączenie przełącza grę w lekki tryb 2D z góry (bez pochylania 3D i stosów, z zachowaniem rozsuwania)" data-i18n-title="optPhysics3DTitle">
+              <input id="opt-physics-3d" type="checkbox" checked />
+              <span data-i18n="optPhysics3DLabel">Fizyka 3D, pochylanie i kolizje stosów</span>
             </label>
 
             <label class="range-label option-range" for="rotation-speed" title="Czułość obracania puzzli kółkiem myszy" data-i18n-title="optRotationSpeedTitle">

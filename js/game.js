@@ -27,6 +27,7 @@
   const btnPreview = document.getElementById('btn-preview');
   const btnPreviewGrid = document.getElementById('btn-preview-grid');
   const btnCenter = document.getElementById('btn-center');
+  const btnShuffle = document.getElementById('btn-shuffle');
   const btnZoomIn = document.getElementById('btn-zoom-in');
   const btnZoomOut = document.getElementById('btn-zoom-out');
   const zoomLabel = document.getElementById('zoom-label');
@@ -63,6 +64,7 @@
   const optLargeLockMin = document.getElementById('opt-large-lock-min');
   const optWheelZoom = document.getElementById('opt-wheel-zoom');
   const optFlipEnabled = document.getElementById('opt-flip-enabled');
+  const optPhysics3D = document.getElementById('opt-physics-3d');
   const optWheelCooldown = document.getElementById('opt-wheel-cooldown');
   const optWheelCooldownLabel = document.getElementById('opt-wheel-cooldown-label');
   const optSnapMode = document.getElementById('opt-snap-mode');
@@ -100,6 +102,7 @@
   const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme_v2';
   const LANGUAGE_STORAGE_KEY = 'puzzle_language';
   const FLIP_ENABLED_STORAGE_KEY = 'puzzle_flip_enabled';
+  const PHYSICS_3D_STORAGE_KEY = 'puzzle_physics_3d_v1';
 
   function tr(key, vars) {
     const lang = state ? state.language : 'pl';
@@ -125,7 +128,8 @@
     lockLargeUpright: true,
     largeLockMinPieces: DEFAULT_LARGE_LOCK_MIN_PIECES,
     wheelZoomEnabled: true,
-    flipEnabled: false,
+    flipEnabled: true,
+    physics3DEnabled: true,
     wheelCooldownMs: DEFAULT_WHEEL_COOLDOWN_MS,
     snapMode: DEFAULT_SNAP_MODE,
     boardTheme: DEFAULT_BOARD_THEME,
@@ -565,6 +569,7 @@
     btnPreview.disabled = false;
     btnPreviewGrid.disabled = false;
     btnCenter.disabled = false;
+    btnShuffle.disabled = false;
     btnZoomIn.disabled = false;
     btnZoomOut.disabled = false;
 
@@ -766,6 +771,16 @@
     );
   }
 
+  function ensureGroupTrig(group) {
+    const deg = group.angleDeg || 0;
+    if (group._trigAngle !== deg) {
+      const rad = deg * (Math.PI / 180);
+      group._cos = Math.cos(rad);
+      group._sin = Math.sin(rad);
+      group._trigAngle = deg;
+    }
+  }
+
   function rotateLocal(lx, ly, angleDeg) {
     const rad = angleDeg * (Math.PI / 180);
     const c = Math.cos(rad);
@@ -777,19 +792,21 @@
   }
 
   function localToWorld(group, lx, ly) {
-    const r = rotateLocal(lx, ly, group.angleDeg);
+    ensureGroupTrig(group);
+    const c = group._cos;
+    const s = group._sin;
     return {
-      x: group.x + r.x,
-      y: group.y + r.y
+      x: group.x + c * lx - s * ly,
+      y: group.y + s * lx + c * ly
     };
   }
 
   function worldToGroupLocal(group, wx, wy) {
+    ensureGroupTrig(group);
     const dx = wx - group.x;
     const dy = wy - group.y;
-    const rad = group.angleDeg * (Math.PI / 180);
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
+    const c = group._cos;
+    const s = group._sin;
     return {
       x: c * dx + s * dy,
       y: -s * dx + c * dy
@@ -829,13 +846,23 @@
     ) {
       return group._wb;
     }
-    const rb = getRotatedBounds(group.localBounds, group.angleDeg);
-    const wb = {
-      minX: group.x + rb.minX,
-      minY: group.y + rb.minY,
-      maxX: group.x + rb.maxX,
-      maxY: group.y + rb.maxY
-    };
+    ensureGroupTrig(group);
+    const c = group._cos;
+    const s = group._sin;
+    const lb = group.localBounds;
+    const x1 = c * lb.minX - s * lb.minY;
+    const y1 = s * lb.minX + c * lb.minY;
+    const x2 = c * lb.maxX - s * lb.minY;
+    const y2 = s * lb.maxX + c * lb.minY;
+    const x3 = c * lb.maxX - s * lb.maxY;
+    const y3 = s * lb.maxX + c * lb.maxY;
+    const x4 = c * lb.minX - s * lb.maxY;
+    const y4 = s * lb.minX + c * lb.maxY;
+    const wb = group._wb || { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    wb.minX = group.x + Math.min(x1, x2, x3, x4);
+    wb.minY = group.y + Math.min(y1, y2, y3, y4);
+    wb.maxX = group.x + Math.max(x1, x2, x3, x4);
+    wb.maxY = group.y + Math.max(y1, y2, y3, y4);
     group._wb = wb;
     group._wbX = group.x;
     group._wbY = group.y;
@@ -1040,6 +1067,136 @@
     return combined;
   }
 
+  function getGroupOutlinePaths(group, piecesById) {
+    if (!group || !group.pieces.length) return null;
+    const pLen = group.pieces.length;
+    if (group._outlinePaths && group._outlineCount === pLen) {
+      return group._outlinePaths;
+    }
+    const outerPath = new Path2D();
+    const innerPath = new Path2D();
+    let hasInner = false;
+    for (let i = 0; i < pLen; i++) {
+      const piece = group.pieces[i];
+      for (let s = 0; s < piece.sides.length; s++) {
+        const side = piece.sides[s];
+        const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
+        if (isConnected) {
+          if (piece.id < side.neighborId) {
+            innerPath.addPath(side.edgePath);
+            hasInner = true;
+          }
+        } else {
+          outerPath.addPath(side.edgePath);
+        }
+      }
+    }
+    const res = { outerPath, innerPath: hasInner ? innerPath : null };
+    group._outlinePaths = res;
+    group._outlineCount = pLen;
+    return res;
+  }
+
+  const PIECE_ATLAS_SIZE = 2048;
+  const pieceAtlasPages = [];
+  let pieceAtlasSource = null;
+  let pieceAtlasPuzzle = null;
+  let pieceAtlasScale = 1;
+
+  function resetPieceAtlas() {
+    pieceAtlasPages.length = 0;
+    pieceAtlasSource = null;
+    pieceAtlasPuzzle = null;
+  }
+
+  function getPieceSprite(piece) {
+    if (!state.sourceCanvas || !state.puzzle) return null;
+    if (pieceAtlasSource !== state.sourceCanvas || pieceAtlasPuzzle !== state.puzzle) {
+      pieceAtlasPages.length = 0;
+      pieceAtlasSource = state.sourceCanvas;
+      pieceAtlasPuzzle = state.puzzle;
+      const avgCell = state.puzzle.avgCellSize || 80;
+      const maxScale = Math.max(1, 200 / Math.max(24, avgCell));
+      pieceAtlasScale = Math.min(2, Math.max(1, Math.min(state.imageScale || 1, maxScale)));
+    }
+    if (piece._sprite && piece._spriteSource === state.sourceCanvas) {
+      return piece._sprite;
+    }
+
+    const s = pieceAtlasScale;
+    const pad = 1.5;
+    const bx = piece.bbox.x - pad;
+    const by = piece.bbox.y - pad;
+    const bw = piece.bbox.w + pad * 2;
+    const bh = piece.bbox.h + pad * 2;
+    const pw = Math.ceil(bw * s);
+    const ph = Math.ceil(bh * s);
+    if (pw <= 0 || ph <= 0 || pw > PIECE_ATLAS_SIZE - 4 || ph > PIECE_ATLAS_SIZE - 4) {
+      return null;
+    }
+
+    const slotW = pw + 2;
+    const slotH = ph + 2;
+    let page = pieceAtlasPages.length ? pieceAtlasPages[pieceAtlasPages.length - 1] : null;
+    if (!page || (page.curX + slotW > PIECE_ATLAS_SIZE && page.curY + page.rowH + slotH > PIECE_ATLAS_SIZE)) {
+      const c = document.createElement('canvas');
+      c.width = PIECE_ATLAS_SIZE;
+      c.height = PIECE_ATLAS_SIZE;
+      page = { canvas: c, ctx: c.getContext('2d'), curX: 1, curY: 1, rowH: 0 };
+      pieceAtlasPages.push(page);
+    } else if (page.curX + slotW > PIECE_ATLAS_SIZE) {
+      page.curX = 1;
+      page.curY += page.rowH + 1;
+      page.rowH = 0;
+    }
+
+    const ax = page.curX;
+    const ay = page.curY;
+    page.curX += slotW;
+    if (slotH > page.rowH) page.rowH = slotH;
+
+    const pCtx = page.ctx;
+    const srcScale = state.imageScale;
+    const srcW = state.sourceCanvas.width;
+    const srcH = state.sourceCanvas.height;
+    const clampBx = Math.max(0, bx);
+    const clampBy = Math.max(0, by);
+    const clampBr = Math.min(state.puzzle.boardW, bx + bw);
+    const clampBb = Math.min(state.puzzle.boardH, by + bh);
+    const clampBw = clampBr - clampBx;
+    const clampBh = clampBb - clampBy;
+
+    pCtx.save();
+    pCtx.translate(ax - bx * s, ay - by * s);
+    pCtx.scale(s, s);
+    pCtx.clip(piece.path);
+    if (clampBw > 0 && clampBh > 0) {
+      const sx = Math.max(0, clampBx * srcScale);
+      const sy = Math.max(0, clampBy * srcScale);
+      const sw = Math.min(srcW - sx, clampBw * srcScale);
+      const sh = Math.min(srcH - sy, clampBh * srcScale);
+      if (sw > 0 && sh > 0) {
+        pCtx.drawImage(state.sourceCanvas, sx, sy, sw, sh, clampBx, clampBy, clampBw, clampBh);
+      }
+    }
+    pCtx.restore();
+
+    const sprite = {
+      canvas: page.canvas,
+      sx: ax,
+      sy: ay,
+      sw: pw,
+      sh: ph,
+      dx: bx,
+      dy: by,
+      dw: pw / s,
+      dh: ph / s
+    };
+    piece._sprite = sprite;
+    piece._spriteSource = state.sourceCanvas;
+    return sprite;
+  }
+
   // Exact perspective info (unclamped depth) for culling & tessellation decisions
   function getPerspInfoAt(wx, wy, hWorld, viewW, viewH) {
     const pitch = state.viewTilt.pitch;
@@ -1222,24 +1379,25 @@
   }
 
   function isWorldPointInGroup(g, wx, wy) {
-    const local = worldToGroupLocal(g, wx, wy);
-    const lx = g.faceDown ? (g.localBounds.minX + g.localBounds.maxX) - local.x : local.x;
-    const ly = local.y;
-    if (
-      lx < g.localBounds.minX ||
-      lx > g.localBounds.maxX ||
-      ly < g.localBounds.minY ||
-      ly > g.localBounds.maxY
-    ) {
+    ensureGroupTrig(g);
+    const dx = wx - g.x;
+    const dy = wy - g.y;
+    const rawLx = g._cos * dx + g._sin * dy;
+    const ly = -g._sin * dx + g._cos * dy;
+    const lb = g.localBounds;
+    const lx = g.faceDown ? (lb.minX + lb.maxX) - rawLx : rawLx;
+    if (lx < lb.minX || lx > lb.maxX || ly < lb.minY || ly > lb.maxY) {
       return false;
     }
-    for (let j = 0; j < g.pieces.length; j++) {
-      const p = g.pieces[j];
+    const pieces = g.pieces;
+    for (let j = 0; j < pieces.length; j++) {
+      const p = pieces[j];
+      const b = p.bbox;
       if (
-        lx >= p.bbox.x &&
-        lx <= p.bbox.x + p.bbox.w &&
-        ly >= p.bbox.y &&
-        ly <= p.bbox.y + p.bbox.h &&
+        lx >= b.x &&
+        lx <= b.x + b.w &&
+        ly >= b.y &&
+        ly <= b.y + b.h &&
         ctx.isPointInPath(p.path, lx, ly)
       ) {
         return true;
@@ -1259,8 +1417,13 @@
 
     // state.groups is kept sorted ascending by z-order (last element is on top)
     for (let i = state.groups.length - 1; i >= 0; i--) {
-      if (isWorldPointInGroup(state.groups[i], wx, wy)) {
-        found = state.groups[i];
+      const g = state.groups[i];
+      const wb = getGroupWorldBounds(g);
+      if (wx < wb.minX || wx > wb.maxX || wy < wb.minY || wy > wb.maxY) {
+        continue;
+      }
+      if (isWorldPointInGroup(g, wx, wy)) {
+        found = g;
         break;
       }
     }
@@ -1498,6 +1661,7 @@
 
       previewBox.hidden = true;
       btnPreview.classList.remove('active');
+      btnShuffle.disabled = true;
       winBanner.hidden = true;
 
       startWinCelebration(true);
@@ -1697,6 +1861,7 @@
           btnPreview.disabled = false;
           btnPreviewGrid.disabled = false;
           btnCenter.disabled = false;
+          btnShuffle.disabled = Boolean(state.solved);
           btnZoomIn.disabled = false;
           btnZoomOut.disabled = false;
 
@@ -1848,7 +2013,7 @@
     }
 
     const n = state.groups.length;
-    if (n > 400) {
+    if (!state.physics3DEnabled || n > 400) {
       for (let i = 0; i < n; i++) {
         state.groups[i].restPose = null;
       }
@@ -2172,8 +2337,8 @@
     const oh = iy1 - iy0;
     if (ow <= 1.5 || oh <= 1.5) return null;
 
-    const cols = Math.max(5, Math.min(11, Math.ceil(ow / 7)));
-    const rows = Math.max(5, Math.min(11, Math.ceil(oh / 7)));
+    const cols = Math.max(4, Math.min(8, Math.ceil(ow / 10)));
+    const rows = Math.max(4, Math.min(8, Math.ceil(oh / 10)));
     const stepX = ow / cols;
     const stepY = oh / rows;
 
@@ -2407,7 +2572,7 @@
       state.scatterAnims[i].supportedByCover = false;
     }
 
-    if (state.dragGroup && state.dragCoverGroups.length) {
+    if (state.physics3DEnabled && state.dragGroup && state.dragCoverGroups.length) {
       const dragBounds = getGroupWorldBounds(state.dragGroup);
       const dragCx = (dragBounds.minX + dragBounds.maxX) / 2;
       const dragCy = (dragBounds.minY + dragBounds.maxY) / 2;
@@ -2500,7 +2665,7 @@
           // Interactive motion response ONLY when dragGroup actually moves
           if (dragSpeed > 8) {
             const dropFloorZ = body.group.restPose ? body.group.restPose.hBase : 0;
-      if (body.isDropAnim && body.z <= dropFloorZ + 0.35 && !body.dropCollided) {
+      if (state.physics3DEnabled && body.isDropAnim && body.z <= dropFloorZ + 0.35 && !body.dropCollided) {
         body.dropCollided = true;
         if (state.groups.length <= 400) {
           state.stackDirty = true;
@@ -2621,7 +2786,18 @@
     for (let i = 0; i < state.scatterAnims.length; i++) {
       const body = state.scatterAnims[i];
 
-      if (!body.supportedByDrag && !body.supportedByCover) {
+      if (!state.physics3DEnabled) {
+        body.z = 0;
+        body.vz = 0;
+        body.tipZ = 0;
+        body.vTipZ = 0;
+        body.tiltX = 0;
+        body.tiltY = 0;
+        body.vTiltX = 0;
+        body.vTiltY = 0;
+        body.wobbleDeg = 0;
+        body.vWobbleDeg = 0;
+      } else if (!body.supportedByDrag && !body.supportedByCover) {
         const rp = body.group.restPose;
         const floorZ = rp ? rp.hBase : 0;
         const floorTipZ = rp ? rp.hTip : 0;
@@ -2656,7 +2832,7 @@
       }
 
       const dropFloorZ = body.group.restPose ? body.group.restPose.hBase : 0;
-      if (body.isDropAnim && body.z <= dropFloorZ + 0.35 && !body.dropCollided) {
+      if (state.physics3DEnabled && body.isDropAnim && body.z <= dropFloorZ + 0.35 && !body.dropCollided) {
         body.dropCollided = true;
         if (state.groups.length <= 400) {
           state.stackDirty = true;
@@ -2748,151 +2924,205 @@
         }
       }
 
-      const wobbleK = 38;
-      const wobbleDamp = 9.0;
-      body.vWobbleDeg += (-wobbleK * body.wobbleDeg - wobbleDamp * body.vWobbleDeg) * dt;
-      body.wobbleDeg += body.vWobbleDeg * dt;
+      if (state.physics3DEnabled) {
+        const wobbleK = 38;
+        const wobbleDamp = 9.0;
+        body.vWobbleDeg += (-wobbleK * body.wobbleDeg - wobbleDamp * body.vWobbleDeg) * dt;
+        body.wobbleDeg += body.vWobbleDeg * dt;
 
-      if (!body.supportedByDrag && !body.supportedByCover) {
-        const rp = body.group.restPose;
-        const targetTiltX = rp ? rp.tiltX : 0;
-        const targetTiltY = rp ? rp.tiltY : 0;
-        const tiltK = (body.z > (rp ? rp.hBase : 0) + 0.02) ? 15 : 38;
-        const tiltDamp = (body.z > (rp ? rp.hBase : 0) + 0.02) ? 5.0 : 9.2;
-        body.vTiltX += (-tiltK * (body.tiltX - targetTiltX) - tiltDamp * body.vTiltX) * dt;
-        body.vTiltY += (-tiltK * (body.tiltY - targetTiltY) - tiltDamp * body.vTiltY) * dt;
-        body.tiltX += body.vTiltX * dt;
-        body.tiltY += body.vTiltY * dt;
-      } else {
-        body.vTiltX *= Math.exp(-8 * dt);
-        body.vTiltY *= Math.exp(-8 * dt);
+        if (!body.supportedByDrag && !body.supportedByCover) {
+          const rp = body.group.restPose;
+          const targetTiltX = rp ? rp.tiltX : 0;
+          const targetTiltY = rp ? rp.tiltY : 0;
+          const tiltK = (body.z > (rp ? rp.hBase : 0) + 0.02) ? 15 : 38;
+          const tiltDamp = (body.z > (rp ? rp.hBase : 0) + 0.02) ? 5.0 : 9.2;
+          body.vTiltX += (-tiltK * (body.tiltX - targetTiltX) - tiltDamp * body.vTiltX) * dt;
+          body.vTiltY += (-tiltK * (body.tiltY - targetTiltY) - tiltDamp * body.vTiltY) * dt;
+          body.tiltX += body.vTiltX * dt;
+          body.tiltY += body.vTiltY * dt;
+        } else {
+          body.vTiltX *= Math.exp(-8 * dt);
+          body.vTiltY *= Math.exp(-8 * dt);
+        }
       }
     }
 
     // 3. Neighbor-to-neighbor sliding collisions (skipped on very large boards > 400 pieces)
-    if (state.groups.length > 400) {
-      return;
-    }
-    const dragCoversSet = state.dragCoverGroups.length ? new Set(state.dragCoverGroups) : null;
-    const dragBoundsForSkip = state.dragGroup ? getGroupWorldBounds(state.dragGroup) : null;
-    const minTriggerSpeed = avgCell * 0.26;
-    const minTriggerRelVn = avgCell * 0.22;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    try {
+    if (state.groups.length <= 400) {
+      const dragCoversSet = state.dragCoverGroups.length ? new Set(state.dragCoverGroups) : null;
+      const dragBoundsForSkip = state.dragGroup ? getGroupWorldBounds(state.dragGroup) : null;
+      const minTriggerSpeed = avgCell * 0.26;
+      const minTriggerRelVn = avgCell * 0.22;
       const activeCount = state.scatterAnims.length;
-      for (let i = 0; i < activeCount; i++) {
-        const aBody = state.scatterAnims[i];
-        if (aBody.lockedPosition || aBody.z > 0.90 || aBody.chainDepth >= 2) continue;
-        const speedA = Math.hypot(aBody.vx, aBody.vy);
-        if (speedA < minTriggerSpeed) continue;
 
-        const aBounds = getGroupWorldBounds(aBody.group);
-        const aCx = (aBounds.minX + aBounds.maxX) / 2;
-        const aCy = (aBounds.minY + aBounds.maxY) / 2;
-        const invMa = 1 / (0.85 + 0.45 * (aBody.group.pieces.length - 1));
-        const chainAtten = aBody.chainDepth === 0 ? 0.56 : 0.30;
-        let hitsThisStep = 0;
-
-        for (let gi = 0; gi < state.groups.length && hitsThisStep < 2; gi++) {
-          const bGroup = state.groups[gi];
-          if (bGroup === aBody.group || bGroup === state.dragGroup) continue;
-          if (bGroup.pieces.length >= 4 || isLargeUprightGroup(bGroup)) continue;
-
-          const bBounds = getGroupWorldBounds(bGroup);
-          if (
-            bBounds.maxX < aBounds.minX || bBounds.minX > aBounds.maxX ||
-            bBounds.maxY < aBounds.minY || bBounds.minY > aBounds.maxY
-          ) {
-            continue;
-          }
-
-          // Never disturb pieces resting underneath the currently grabbed piece
-          if (
-            dragBoundsForSkip &&
-            (!dragCoversSet || !dragCoversSet.has(bGroup)) &&
-            bBounds.maxX > dragBoundsForSkip.minX && bBounds.minX < dragBoundsForSkip.maxX &&
-            bBounds.maxY > dragBoundsForSkip.minY && bBounds.minY < dragBoundsForSkip.maxY &&
-            bGroup.zIndex < state.dragOrigZ
-          ) {
-            continue;
-          }
-
-          const existingB = bodyMap.get(bGroup.id);
-          // When both are already active & separated vertically, allow natural overlap instead of phantom hits
-          if (existingB && Math.abs(aBody.z - existingB.z) > 0.65 && Math.abs(aBody.tipZ - existingB.tipZ) > 0.70) {
-            continue;
-          }
-
-          const contact = findOverlapContact(aBody.group, aBounds, bGroup, bBounds);
-          if (!contact) continue;
-
-          const bCx = (bBounds.minX + bBounds.maxX) / 2;
-          const bCy = (bBounds.minY + bBounds.maxY) / 2;
-          let nx = bCx - aCx;
-          let ny = bCy - aCy;
-          let nLen = Math.hypot(nx, ny);
-          if (nLen < 2) {
-            nx = speedA > 1 ? aBody.vx / speedA : 1;
-            ny = speedA > 1 ? aBody.vy / speedA : 0;
-          } else {
-            nx /= nLen;
-            ny /= nLen;
-          }
-
-          const bVx = existingB ? existingB.vx : 0;
-          const bVy = existingB ? existingB.vy : 0;
-          const relVn = (aBody.vx - bVx) * nx + (aBody.vy - bVy) * ny;
-
-          if (relVn > minTriggerRelVn && !(aBody.hitCooldowns.get(bGroup.id) > now)) {
-            aBody.hitCooldowns.set(bGroup.id, now + 150);
-            const bBody = existingB || ensurePhysicsBody(bGroup, false, aBody.chainDepth + 1);
-            bBody.hitCooldowns.set(aBody.group.id, now + 150);
-            bodyMap.set(bGroup.id, bBody);
-
-            const invMb = 1 / (0.85 + 0.45 * (bGroup.pieces.length - 1));
-            const restitution = 0.12;
-            const impulseMag = ((1 + restitution) * relVn) / (invMa + invMb);
-
-            // A loses full collision momentum; B receives damped momentum due to table friction
-            aBody.vx -= impulseMag * invMa * nx * 0.85;
-            aBody.vy -= impulseMag * invMa * ny * 0.85;
-            bBody.vx += impulseMag * invMb * nx * chainAtten;
-            bBody.vy += impulseMag * invMb * ny * chainAtten;
-            if (relVn > avgCell * 0.75) {
-              bBody.tipZ = Math.max(bBody.tipZ, Math.min(0.40, (relVn / avgCell) * 0.25));
+      // Build lightweight spatial hash when multiple bodies are active on non-trivial boards
+      let slideGrid = null;
+      const slideCellSize = Math.max(32, avgCell * 1.5);
+      if (activeCount >= 2 && state.groups.length >= 24) {
+        slideGrid = new Map();
+        for (let gi = 0; gi < state.groups.length; gi++) {
+          const g = state.groups[gi];
+          if (g === state.dragGroup || g.pieces.length >= 4 || isLargeUprightGroup(g)) continue;
+          const gb = getGroupWorldBounds(g);
+          const gx0 = Math.floor(gb.minX / slideCellSize);
+          const gx1 = Math.floor(gb.maxX / slideCellSize);
+          const gy0 = Math.floor(gb.minY / slideCellSize);
+          const gy1 = Math.floor(gb.maxY / slideCellSize);
+          for (let gx = gx0; gx <= gx1; gx++) {
+            for (let gy = gy0; gy <= gy1; gy++) {
+              const key = (gx + 50000) * 100000 + (gy + 50000);
+              let bucket = slideGrid.get(key);
+              if (!bucket) {
+                bucket = [];
+                slideGrid.set(key, bucket);
+              }
+              bucket.push(g);
             }
-
-            const leverAx = contact.cx - aCx;
-            const leverAy = contact.cy - aCy;
-            const leverBx = contact.cx - bCx;
-            const leverBy = contact.cy - bCy;
-
-            if (aBody.canRotate) {
-              const tauA = (leverAx * (-ny) - leverAy * (-nx)) / halfCell;
-              aBody.vAngleDeg += tauA * Math.min(75, relVn * 0.32) * invMa;
-            }
-            if (bBody.canRotate) {
-              const tauB = (leverBx * ny - leverBy * nx) / halfCell;
-              bBody.vAngleDeg += tauB * Math.min(80, relVn * 0.36) * chainAtten * invMb;
-            }
-            hitsThisStep++;
-          } else if (existingB && contact.ratio > 0.08 && contact.ratio <= 0.45 && speedA > minTriggerSpeed * 1.15) {
-            const invMb = 1 / (0.85 + 0.45 * (bGroup.pieces.length - 1));
-            const push = avgCell * (0.9 + 1.6 * contact.ratio) * dt;
-            aBody.vx -= push * invMa * nx;
-            aBody.vy -= push * invMa * ny;
-            existingB.vx += push * invMb * nx * 0.65;
-            existingB.vy += push * invMb * ny * 0.65;
           }
         }
       }
-    } finally {
-      ctx.restore();
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      try {
+        const seenGroups = slideGrid ? new Set() : null;
+        for (let i = 0; i < activeCount; i++) {
+          const aBody = state.scatterAnims[i];
+          if (aBody.lockedPosition || aBody.z > 0.90 || aBody.chainDepth >= 2) continue;
+          const speedA = Math.hypot(aBody.vx, aBody.vy);
+          if (speedA < minTriggerSpeed) continue;
+
+          const aBounds = getGroupWorldBounds(aBody.group);
+          const aCx = (aBounds.minX + aBounds.maxX) / 2;
+          const aCy = (aBounds.minY + aBounds.maxY) / 2;
+          const invMa = 1 / (0.85 + 0.45 * (aBody.group.pieces.length - 1));
+          const chainAtten = aBody.chainDepth === 0 ? 0.56 : 0.30;
+          let hitsThisStep = 0;
+
+          let candidateList = state.groups;
+          if (slideGrid) {
+            seenGroups.clear();
+            candidateList = [];
+            const gx0 = Math.floor(aBounds.minX / slideCellSize);
+            const gx1 = Math.floor(aBounds.maxX / slideCellSize);
+            const gy0 = Math.floor(aBounds.minY / slideCellSize);
+            const gy1 = Math.floor(aBounds.maxY / slideCellSize);
+            for (let gx = gx0; gx <= gx1; gx++) {
+              for (let gy = gy0; gy <= gy1; gy++) {
+                const bucket = slideGrid.get((gx + 50000) * 100000 + (gy + 50000));
+                if (!bucket) continue;
+                for (let bi = 0; bi < bucket.length; bi++) {
+                  const cand = bucket[bi];
+                  if (seenGroups.has(cand)) continue;
+                  seenGroups.add(cand);
+                  candidateList.push(cand);
+                }
+              }
+            }
+          }
+
+          for (let gi = 0; gi < candidateList.length && hitsThisStep < 2; gi++) {
+            const bGroup = candidateList[gi];
+            if (bGroup === aBody.group || bGroup === state.dragGroup) continue;
+            if (!slideGrid && (bGroup.pieces.length >= 4 || isLargeUprightGroup(bGroup))) continue;
+
+            const bBounds = getGroupWorldBounds(bGroup);
+            if (
+              bBounds.maxX < aBounds.minX || bBounds.minX > aBounds.maxX ||
+              bBounds.maxY < aBounds.minY || bBounds.minY > aBounds.maxY
+            ) {
+              continue;
+            }
+
+            // Never disturb pieces resting underneath the currently grabbed piece
+            if (
+              dragBoundsForSkip &&
+              (!dragCoversSet || !dragCoversSet.has(bGroup)) &&
+              bBounds.maxX > dragBoundsForSkip.minX && bBounds.minX < dragBoundsForSkip.maxX &&
+              bBounds.maxY > dragBoundsForSkip.minY && bBounds.minY < dragBoundsForSkip.maxY &&
+              bGroup.zIndex < state.dragOrigZ
+            ) {
+              continue;
+            }
+
+            const existingB = bodyMap.get(bGroup.id);
+            // When both are already active & separated vertically, allow natural overlap instead of phantom hits
+            if (existingB && Math.abs(aBody.z - existingB.z) > 0.65 && Math.abs(aBody.tipZ - existingB.tipZ) > 0.70) {
+              continue;
+            }
+
+            const contact = findOverlapContact(aBody.group, aBounds, bGroup, bBounds);
+            if (!contact) continue;
+
+            const bCx = (bBounds.minX + bBounds.maxX) / 2;
+            const bCy = (bBounds.minY + bBounds.maxY) / 2;
+            let nx = bCx - aCx;
+            let ny = bCy - aCy;
+            let nLen = Math.hypot(nx, ny);
+            if (nLen < 2) {
+              nx = speedA > 1 ? aBody.vx / speedA : 1;
+              ny = speedA > 1 ? aBody.vy / speedA : 0;
+            } else {
+              nx /= nLen;
+              ny /= nLen;
+            }
+
+            const bVx = existingB ? existingB.vx : 0;
+            const bVy = existingB ? existingB.vy : 0;
+            const relVn = (aBody.vx - bVx) * nx + (aBody.vy - bVy) * ny;
+
+            if (relVn > minTriggerRelVn && !(aBody.hitCooldowns.get(bGroup.id) > now)) {
+              aBody.hitCooldowns.set(bGroup.id, now + 150);
+              const bBody = existingB || ensurePhysicsBody(bGroup, false, aBody.chainDepth + 1);
+              bBody.hitCooldowns.set(aBody.group.id, now + 150);
+              bodyMap.set(bGroup.id, bBody);
+
+              const invMb = 1 / (0.85 + 0.45 * (bGroup.pieces.length - 1));
+              const restitution = 0.12;
+              const impulseMag = ((1 + restitution) * relVn) / (invMa + invMb);
+
+              // A loses full collision momentum; B receives damped momentum due to table friction
+              aBody.vx -= impulseMag * invMa * nx * 0.85;
+              aBody.vy -= impulseMag * invMa * ny * 0.85;
+              bBody.vx += impulseMag * invMb * nx * chainAtten;
+              bBody.vy += impulseMag * invMb * ny * chainAtten;
+              if (state.physics3DEnabled && relVn > avgCell * 0.75) {
+                bBody.tipZ = Math.max(bBody.tipZ, Math.min(0.40, (relVn / avgCell) * 0.25));
+              }
+
+              const leverAx = contact.cx - aCx;
+              const leverAy = contact.cy - aCy;
+              const leverBx = contact.cx - bCx;
+              const leverBy = contact.cy - bCy;
+
+              if (aBody.canRotate) {
+                const tauA = (leverAx * (-ny) - leverAy * (-nx)) / halfCell;
+                aBody.vAngleDeg += tauA * Math.min(75, relVn * 0.32) * invMa;
+              }
+              if (bBody.canRotate) {
+                const tauB = (leverBx * ny - leverBy * nx) / halfCell;
+                bBody.vAngleDeg += tauB * Math.min(80, relVn * 0.36) * chainAtten * invMb;
+              }
+              hitsThisStep++;
+            } else if (existingB && contact.ratio > 0.08 && contact.ratio <= 0.45 && speedA > minTriggerSpeed * 1.15) {
+              const invMb = 1 / (0.85 + 0.45 * (bGroup.pieces.length - 1));
+              const push = avgCell * (0.9 + 1.6 * contact.ratio) * dt;
+              aBody.vx -= push * invMa * nx;
+              aBody.vy -= push * invMa * ny;
+              existingB.vx += push * invMb * nx * 0.65;
+              existingB.vy += push * invMb * ny * 0.65;
+            }
+          }
+        }
+      } finally {
+        ctx.restore();
+      }
     }
 
     // 4. Prune settled bodies
-    state.stackDirty = true;
+    if (state.physics3DEnabled) {
+      state.stackDirty = true;
+    }
     const keepCovers = state.dragGroup && state.dragCoverGroups.length ? new Set(state.dragCoverGroups) : null;
     const stillActive = [];
     for (let i = 0; i < state.scatterAnims.length; i++) {
@@ -2936,6 +3166,94 @@
     const avgCell = state.puzzle.avgCellSize || 80;
     const halfCell = Math.max(12, avgCell * 0.5);
 
+    if (!state.physics3DEnabled) {
+      const scatterRadius = avgCell * 1.15;
+      const nearby = [];
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      try {
+        for (let i = 0; i < state.groups.length; i++) {
+          const other = state.groups[i];
+          if (other === pickedGroup) continue;
+          if (other.pieces.length >= 4 || isLargeUprightGroup(other)) continue;
+          const ob = getGroupWorldBounds(other);
+          if (
+            ob.maxX < pickedBounds.minX - scatterRadius || ob.minX > pickedBounds.maxX + scatterRadius ||
+            ob.maxY < pickedBounds.minY - scatterRadius || ob.minY > pickedBounds.maxY + scatterRadius
+          ) {
+            continue;
+          }
+          const ocx = (ob.minX + ob.maxX) / 2;
+          const ocy = (ob.minY + ob.maxY) / 2;
+          const clampedX = Math.max(pickedBounds.minX, Math.min(pickedBounds.maxX, ocx));
+          const clampedY = Math.max(pickedBounds.minY, Math.min(pickedBounds.maxY, ocy));
+          const edgeDist = Math.hypot(ocx - clampedX, ocy - clampedY);
+          const contact = edgeDist <= avgCell * 0.45 ? findOverlapContact(pickedGroup, pickedBounds, other, ob) : null;
+          if (!contact && edgeDist > scatterRadius) continue;
+
+          const proximity = contact ? 1.0 : Math.max(0.22, 1 - edgeDist / scatterRadius);
+          const distSq = (ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy);
+          nearby.push({ other, distSq, contact, ocx, ocy, proximity });
+        }
+      } finally {
+        ctx.restore();
+      }
+
+      if (!nearby.length) return [];
+      nearby.sort((a, b) => a.distSq - b.distSq);
+
+      const limit = Math.min(20, nearby.length);
+      for (let i = 0; i < limit; i++) {
+        const c = nearby[i];
+        const other = c.other;
+        let pushX = c.ocx - pickedCx;
+        let pushY = c.ocy - pickedCy;
+        let pushLen = Math.hypot(pushX, pushY);
+        if (pushLen < 4 && c.contact) {
+          pushX = c.ocx - c.contact.cx;
+          pushY = c.ocy - c.contact.cy;
+          pushLen = Math.hypot(pushX, pushY);
+        }
+        if (pushLen < 3) {
+          const randAngle = Math.random() * Math.PI * 2;
+          pushX = Math.cos(randAngle);
+          pushY = Math.sin(randAngle);
+        } else {
+          pushX /= pushLen;
+          pushY /= pushLen;
+        }
+
+        const jitterAngle = (Math.random() - 0.5) * 0.24;
+        const jc = Math.cos(jitterAngle);
+        const js = Math.sin(jitterAngle);
+        const ux = jc * pushX - js * pushY;
+        const uy = js * pushX + jc * pushY;
+
+        const invMass = 1 / (0.85 + 0.45 * (other.pieces.length - 1));
+        const slipSpeed = avgCell * (1.55 + Math.random() * 0.65) * (0.35 + 0.65 * c.proximity) * invMass;
+        const body = ensurePhysicsBody(other, false, 0);
+        body.vx += ux * slipSpeed;
+        body.vy += uy * slipSpeed;
+
+        if (body.canRotate) {
+          const cx = c.contact ? c.contact.cx : pickedCx;
+          const cy = c.contact ? c.contact.cy : pickedCy;
+          const leverX = cx - c.ocx;
+          const leverY = cy - c.ocy;
+          const torqueArm = (leverX * uy - leverY * ux) / halfCell;
+          const settleSpin = (torqueArm * 34 + (Math.random() - 0.5) * 18) * c.proximity;
+          body.vAngleDeg = Math.max(-65, Math.min(65, body.vAngleDeg + settleSpin * invMass));
+        }
+      }
+
+      if (!state.scatterLastTime) {
+        state.scatterLastTime = now;
+      }
+      state.needsRender = true;
+      scheduleSave(350);
+      return [];
+    }
+
     const candidates = [];
     const upperPool = [];
     ctx.save();
@@ -2959,7 +3277,7 @@
       if (!candidates.length) return [];
 
       // Collect transitive upper pieces resting on top of cover pieces so stacks never swap z-order
-      if (state.groups.length <= 400) {
+      if (state.physics3DEnabled && state.groups.length <= 400) {
         const coverMap = new Map();
         for (let i = 0; i < candidates.length; i++) {
           coverMap.set(candidates[i].other.id, candidates[i]);
@@ -3045,24 +3363,26 @@
 
         body.vx += ux * slipSpeed;
         body.vy += uy * slipSpeed;
-        const baseLift = !c.indirect && contact.ratio > 0.65 ? ((contact.ratio - 0.65) / 0.35) * 0.72 : 0;
-        body.z = Math.max(body.z, baseLift);
-        body.vz = Math.max(body.vz, baseLift > 0 ? 1.0 : 0);
-        body.tipZ = Math.max(body.tipZ, (0.90 + 0.22 * contact.ratio) * (c.indirect ? 0.72 : 1));
-        body.vTipZ = Math.max(body.vTipZ, 1.4 * indirectScale);
-        body.bounces = 0;
+        if (state.physics3DEnabled) {
+          const baseLift = !c.indirect && contact.ratio > 0.65 ? ((contact.ratio - 0.65) / 0.35) * 0.72 : 0;
+          body.z = Math.max(body.z, baseLift);
+          body.vz = Math.max(body.vz, baseLift > 0 ? 1.0 : 0);
+          body.tipZ = Math.max(body.tipZ, (0.90 + 0.22 * contact.ratio) * (c.indirect ? 0.72 : 1));
+          body.vTipZ = Math.max(body.vTipZ, 1.4 * indirectScale);
+          body.bounces = 0;
 
-        body.tiltX += tiltDirX * 0.56 * indirectScale;
-        body.tiltY += tiltDirY * 0.56 * indirectScale;
-        body.vTiltX += tiltDirX * 0.7 * indirectScale;
-        body.vTiltY += tiltDirY * 0.7 * indirectScale;
+          body.tiltX += tiltDirX * 0.56 * indirectScale;
+          body.tiltY += tiltDirY * 0.56 * indirectScale;
+          body.vTiltX += tiltDirX * 0.7 * indirectScale;
+          body.vTiltY += tiltDirY * 0.7 * indirectScale;
+        }
 
         if (body.canRotate) {
           const torqueArm = (leverX * uy - leverY * ux) / halfCell;
           const settleSpin = (torqueArm * 26 + (Math.random() - 0.5) * 10) * indirectScale;
           body.vAngleDeg = Math.max(-55, Math.min(55, body.vAngleDeg + settleSpin * invMass));
         }
-      } else {
+      } else if (state.physics3DEnabled) {
         // Larger/locked pieces stay grounded on far edge while lifted strictly at contact edge
         const baseLift = contact.ratio > 0.65 ? ((contact.ratio - 0.65) / 0.35) * 0.72 : 0;
         body.z = Math.max(body.z, baseLift);
@@ -3109,6 +3429,7 @@
   });
 
   function startViewTilt(pos, pointerId) {
+    if (!state.physics3DEnabled) return;
     if (state.dragGroup) {
       releaseDraggedGroup();
       saveGameNow();
@@ -3675,6 +3996,40 @@
     }
   }
 
+  function applyPhysics3DEnabled(enabled, persist = true) {
+    state.physics3DEnabled = Boolean(enabled);
+    if (optPhysics3D) {
+      optPhysics3D.checked = state.physics3DEnabled;
+    }
+    if (!state.physics3DEnabled) {
+      resetViewTiltImmediate();
+      for (let i = 0; i < state.groups.length; i++) {
+        state.groups[i].restPose = null;
+      }
+      for (let i = 0; i < state.scatterAnims.length; i++) {
+        const b = state.scatterAnims[i];
+        b.z = 0;
+        b.vz = 0;
+        b.tipZ = 0;
+        b.vTipZ = 0;
+        b.tiltX = 0;
+        b.tiltY = 0;
+        b.vTiltX = 0;
+        b.vTiltY = 0;
+        b.wobbleDeg = 0;
+        b.vWobbleDeg = 0;
+      }
+    } else {
+      state.stackDirty = true;
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(PHYSICS_3D_STORAGE_KEY, state.physics3DEnabled ? '1' : '0');
+      } catch (_) {}
+    }
+    state.needsRender = true;
+  }
+
   function applyFlipEnabled(enabled, persist = true) {
     state.flipEnabled = Boolean(enabled);
     if (optFlipEnabled) {
@@ -3791,7 +4146,8 @@
     applyLockLargeUpright(true, true);
     applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, true, true);
     applyWheelZoomEnabled(true, true);
-    applyFlipEnabled(false, true);
+    applyFlipEnabled(true, true);
+    applyPhysics3DEnabled(true, true);
     applyRotationSpeed(DEFAULT_ROTATION_SPEED_DEG, true);
     applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, true);
     applySnapMode(DEFAULT_SNAP_MODE, true);
@@ -3813,7 +4169,9 @@
       const wheelZoomRaw = localStorage.getItem(WHEEL_ZOOM_STORAGE_KEY);
       applyWheelZoomEnabled(wheelZoomRaw === null ? true : wheelZoomRaw === '1', false);
       const flipRaw = localStorage.getItem(FLIP_ENABLED_STORAGE_KEY);
-      applyFlipEnabled(flipRaw === '1', false);
+      applyFlipEnabled(flipRaw === null ? true : flipRaw === '1', false);
+      const p3dRaw = localStorage.getItem(PHYSICS_3D_STORAGE_KEY);
+      applyPhysics3DEnabled(p3dRaw === null ? true : p3dRaw === '1', false);
       const cooldownRaw = localStorage.getItem(WHEEL_COOLDOWN_STORAGE_KEY);
       applyWheelCooldown(cooldownRaw === null ? DEFAULT_WHEEL_COOLDOWN_MS : cooldownRaw, false);
       const snapModeRaw = localStorage.getItem(SNAP_MODE_STORAGE_KEY);
@@ -3825,7 +4183,8 @@
       applyLockLargeUpright(true, false);
       applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, false, true);
       applyWheelZoomEnabled(true, false);
-      applyFlipEnabled(false, false);
+      applyFlipEnabled(true, false);
+      applyPhysics3DEnabled(true, false);
       applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, false);
       applySnapMode(DEFAULT_SNAP_MODE, false);
       applyBoardTheme(DEFAULT_BOARD_THEME, false);
@@ -3870,6 +4229,12 @@
   if (optFlipEnabled) {
     optFlipEnabled.addEventListener('change', () => {
       applyFlipEnabled(optFlipEnabled.checked, true);
+    });
+  }
+
+  if (optPhysics3D) {
+    optPhysics3D.addEventListener('change', () => {
+      applyPhysics3DEnabled(optPhysics3D.checked, true);
     });
   }
 
@@ -3920,6 +4285,7 @@
     state.sourceImage = null;
     state.imageDataUrl = null;
     state.sourceCanvas = null;
+    resetPieceAtlas();
     state.backingStyle = null;
     state.puzzle = null;
     state.serializedPuzzle = null;
@@ -3958,6 +4324,7 @@
     btnPreview.disabled = true;
     btnPreviewGrid.disabled = true;
     btnCenter.disabled = true;
+    btnShuffle.disabled = true;
     btnZoomIn.disabled = true;
     btnZoomOut.disabled = true;
 
@@ -4122,17 +4489,26 @@
       group.y = targetWorld.y - rotC.y;
 
       const body = ensurePhysicsBody(group, false, 0);
-      body.isDropAnim = true;
+      body.isDropAnim = state.physics3DEnabled;
       body.dropCollided = false;
-      body.z = 2.6 + (i / Math.max(1, dropGroups.length)) * 3.8 + Math.random() * 0.9;
-      body.vz = -(2.4 + Math.random() * 2.0);
-      body.tipZ = body.z + (Math.random() - 0.5) * 0.35;
-      body.vTipZ = body.vz;
+      if (state.physics3DEnabled) {
+        body.z = 2.6 + (i / Math.max(1, dropGroups.length)) * 3.8 + Math.random() * 0.9;
+        body.vz = -(2.4 + Math.random() * 2.0);
+        body.tipZ = body.z + (Math.random() - 0.5) * 0.35;
+        body.vTipZ = body.vz;
+        body.tiltX = (Math.random() - 0.5) * 0.35;
+        body.tiltY = (Math.random() - 0.5) * 0.35;
+      } else {
+        body.z = 0;
+        body.vz = 0;
+        body.tipZ = 0;
+        body.vTipZ = 0;
+        body.tiltX = 0;
+        body.tiltY = 0;
+      }
       body.vx = (Math.random() - 0.5) * avgCell * 1.1;
       body.vy = (Math.random() - 0.5) * avgCell * 1.1;
       body.vAngleDeg = body.canRotate ? (Math.random() - 0.5) * 140 : 0;
-      body.tiltX = (Math.random() - 0.5) * 0.35;
-      body.tiltY = (Math.random() - 0.5) * 0.35;
       body.bounces = 0;
     }
 
@@ -4150,18 +4526,6 @@
       } else if (!optionsModal.hidden) {
         closeOptionsModal();
       }
-      return;
-    }
-    if (
-      (e.key === 'r' || e.key === 'R') &&
-      !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat &&
-      state.puzzle && !state.solved &&
-      welcomeOverlay.hidden && optionsModal.hidden && confirmModal.hidden
-    ) {
-      const tag = e.target && e.target.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      e.preventDefault();
-      dropAllPiecesFromAbove();
     }
   });
 
@@ -4392,6 +4756,10 @@
     saveGameNow();
   });
 
+  btnShuffle.addEventListener('click', () => {
+    dropAllPiecesFromAbove();
+  });
+
   btnZoomIn.addEventListener('click', () => {
     setZoomAt(state.camera.zoom * 1.2, boardContainer.clientWidth / 2, boardContainer.clientHeight / 2);
   });
@@ -4404,25 +4772,48 @@
   // Renderer
   // =========================================================================
 
+  let _dotPatternCanvas = null;
+  let _dotPattern = null;
+  let _dotPatternStep = 0;
+  let _dotPatternColor = '';
+
   function drawBackgroundDots(viewW, viewH) {
     const stepScreen = 44 * state.camera.zoom;
     if (stepScreen < 14) return;
 
     const themeCfg = BOARD_THEMES[state.boardTheme] || BOARD_THEMES[DEFAULT_BOARD_THEME];
-    ctx.fillStyle = themeCfg.dotColor;
+    const dotColor = themeCfg.dotColor;
 
-    const tilted = state.viewTilt.pitch > 0.0004 || Math.abs(state.viewTilt.yaw) > 0.0004;
+    const tilted = state.physics3DEnabled && (state.viewTilt.pitch > 0.0004 || Math.abs(state.viewTilt.yaw) > 0.0004);
     if (!tilted) {
-      const offsetX = ((state.camera.x % stepScreen) + stepScreen) % stepScreen;
-      const offsetY = ((state.camera.y % stepScreen) + stepScreen) % stepScreen;
-      for (let x = offsetX; x < viewW; x += stepScreen) {
-        for (let y = offsetY; y < viewH; y += stepScreen) {
-          ctx.fillRect(x - 1, y - 1, 2, 2);
+      const qStep = Math.max(14, Math.round(stepScreen * 2) / 2);
+      if (!_dotPattern || _dotPatternStep !== qStep || _dotPatternColor !== dotColor) {
+        if (!_dotPatternCanvas) {
+          _dotPatternCanvas = document.createElement('canvas');
         }
+        const tilePx = Math.max(14, Math.round(qStep));
+        _dotPatternCanvas.width = tilePx;
+        _dotPatternCanvas.height = tilePx;
+        const pCtx = _dotPatternCanvas.getContext('2d');
+        pCtx.clearRect(0, 0, tilePx, tilePx);
+        pCtx.fillStyle = dotColor;
+        pCtx.fillRect(0, 0, 2, 2);
+        _dotPattern = ctx.createPattern(_dotPatternCanvas, 'repeat');
+        _dotPatternStep = qStep;
+        _dotPatternColor = dotColor;
       }
+      const tilePx = _dotPatternCanvas.width;
+      const offsetX = (((state.camera.x - 1) % tilePx) + tilePx) % tilePx;
+      const offsetY = (((state.camera.y - 1) % tilePx) + tilePx) % tilePx;
+      ctx.save();
+      ctx.translate(offsetX, offsetY);
+      ctx.fillStyle = _dotPattern;
+      ctx.fillRect(-offsetX, -offsetY, viewW + tilePx, viewH + tilePx);
+      ctx.restore();
       return;
     }
 
+    ctx.fillStyle = dotColor;
     const c0 = screenToWorld(0, 0);
     const c1 = screenToWorld(viewW, 0);
     const c2 = screenToWorld(viewW, viewH);
@@ -4431,11 +4822,11 @@
     const maxX = Math.max(c0.x, c1.x, c2.x, c3.x);
     const minY = Math.min(c0.y, c1.y, c2.y, c3.y);
     const maxY = Math.max(c0.y, c1.y, c2.y, c3.y);
-    let worldStep = 44;
-    let ix0 = Math.floor(minX / worldStep);
-    let ix1 = Math.ceil(maxX / worldStep);
-    let iy0 = Math.floor(minY / worldStep);
-    let iy1 = Math.ceil(maxY / worldStep);
+    const worldStep = 44;
+    const ix0 = Math.floor(minX / worldStep);
+    const ix1 = Math.ceil(maxX / worldStep);
+    const iy0 = Math.floor(minY / worldStep);
+    const iy1 = Math.ceil(maxY / worldStep);
     if ((ix1 - ix0) * (iy1 - iy0) > 12000) return;
 
     const pitch = state.viewTilt.pitch;
@@ -4451,6 +4842,7 @@
     const camX = state.camera.x;
     const camY = state.camera.y;
 
+    ctx.beginPath();
     for (let ix = ix0; ix <= ix1; ix++) {
       const px0 = ix * worldStep * zoom + camX - halfW;
       for (let iy = iy0; iy <= iy1; iy++) {
@@ -4464,9 +4856,10 @@
         const sy = halfH + ry * cosP * persp;
         if (sx < -4 || sx > viewW + 4 || sy < -4 || sy > viewH + 4) continue;
         const r = Math.max(0.6, Math.min(1.75, persp));
-        ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
+        ctx.rect(sx - r, sy - r, r * 2, r * 2);
       }
     }
+    ctx.fill();
   }
 
   function evalPieceCelebration(piece, seed, tNorm, maxExpand, boardCx, boardCy) {
@@ -4536,7 +4929,9 @@
     state.middleBrushLastTime = now;
 
     const hw = state.middleBrushWorld;
-    state.stackDirty = true;
+    if (state.physics3DEnabled) {
+      state.stackDirty = true;
+    }
     const profile = computePartingProfile();
     const brushRadius = profile.brushRadius;
     const brushSpeed = profile.brushSpeed;
@@ -4821,10 +5216,18 @@
     return { smCanvas: shadowMaskCanvas, smCtx: shadowMaskCtx };
   }
 
+  const _renderFlipMap = new Map();
+  const _renderScatterMap = new Map();
+  const _renderShadowCasters = [];
+  const _renderCastersAbove = [];
+  const _renderWallBuckets = Array.from({ length: 12 }, () => []);
+  const _renderRimSegs = [];
+  const UNIFORM_SHADOW_ALPHA = 0.28;
+
   function render(now) {
     requestAnimationFrame(render);
 
-    if (state.dragGroup && state.dragCoverGroups.length) {
+    if (state.physics3DEnabled && state.dragGroup && state.dragCoverGroups.length) {
       pruneDragCoverGroups();
     }
 
@@ -4834,16 +5237,17 @@
 
     let flipMap = null;
     if (state.flipAnims.length) {
+      _renderFlipMap.clear();
       const activeFlips = [];
       for (let i = 0; i < state.flipAnims.length; i++) {
         const anim = state.flipAnims[i];
         if (now - anim.startTime < anim.duration) {
           activeFlips.push(anim);
-          if (!flipMap) flipMap = new Map();
-          flipMap.set(anim.group.id, anim);
+          _renderFlipMap.set(anim.group.id, anim);
         }
       }
       state.flipAnims = activeFlips;
+      if (_renderFlipMap.size) flipMap = _renderFlipMap;
     }
 
     if (!state.solved && state.isMiddleParting && state.groups.length) {
@@ -4948,9 +5352,9 @@
       return;
     }
 
-    const viewPitch = vt.pitch;
-    const viewYaw = vt.yaw;
-    const tiltedNow = viewPitch > 0.0004 || Math.abs(viewYaw) > 0.0004;
+    const viewPitch = state.physics3DEnabled ? vt.pitch : 0;
+    const viewYaw = state.physics3DEnabled ? vt.yaw : 0;
+    const tiltedNow = state.physics3DEnabled && (viewPitch > 0.0004 || Math.abs(viewYaw) > 0.0004);
     const tanViewPitch = viewPitch > 0.001 ? Math.tan(viewPitch) : 0;
 
     const invZoom = 1 / state.camera.zoom;
@@ -4983,9 +5387,9 @@
     const detailedEdges = pieceScreenSize >= 20;
     const showInternalSeams = pieceScreenSize >= 12;
     const slabBaseThickness = Math.max(2.2, Math.min(4.0, (state.puzzle.avgCellSize || 80) * 0.036));
-    const cardThickness = (showInternalSeams || viewPitch > 0.03) ? slabBaseThickness : 0;
+    const cardThickness = state.physics3DEnabled && (showInternalSeams || viewPitch > 0.03) ? slabBaseThickness : 0;
     const totalGroupCount = state.groups.length;
-    const usePersp3D = tiltedNow || (!state.solved && cardThickness > 0 && totalGroupCount <= 100);
+    const usePersp3D = state.physics3DEnabled && (tiltedNow || (!state.solved && cardThickness > 0 && totalGroupCount <= 100));
 
     if (!usePersp3D) {
       ctx.translate(state.camera.x, state.camera.y);
@@ -5001,15 +5405,16 @@
     }
     let scatterMap = null;
     if (state.scatterAnims.length) {
-      scatterMap = new Map();
+      _renderScatterMap.clear();
       for (let si = 0; si < state.scatterAnims.length; si++) {
-        scatterMap.set(state.scatterAnims[si].group.id, state.scatterAnims[si]);
+        _renderScatterMap.set(state.scatterAnims[si].group.id, state.scatterAnims[si]);
       }
+      scatterMap = _renderScatterMap;
     }
 
     let drawGroups = state.groups;
-    const lowerRenderedList = [];
-    if (state.dragGroup && state.dragCoverGroups.length) {
+    const useSpriteAtlas = pieceScreenSize <= 180;
+    if (state.physics3DEnabled && state.dragGroup && state.dragCoverGroups.length) {
       const coverSet = new Set(state.dragCoverGroups);
       drawGroups = [];
       for (let gi = 0; gi < state.groups.length; gi++) {
@@ -5023,6 +5428,528 @@
         }
       }
     }
+
+    const lightX = state.light.dirX;
+    const lightY = state.light.dirY;
+    const topOffsetWGlobal = cardThickness > 0 ? slabHeightWorld : 0;
+
+    const applyPlaneAtPivot = (
+      targetCtx,
+      cxW,
+      cyW,
+      gx,
+      gy,
+      gAngleRad,
+      sXw,
+      sYw,
+      hCWorld,
+      dxBase,
+      dyBase,
+      gObj,
+      gScatter,
+      gFlip,
+      gHas3D,
+      flatPlane,
+      preMat = null
+    ) => {
+      if (!usePersp3D) {
+        targetCtx.translate(cxW + dxBase, cyW + dyBase);
+        if (preMat) {
+          targetCtx.transform(preMat[0], preMat[1], preMat[2], preMat[3], 0, 0);
+        }
+        targetCtx.translate(gx - cxW, gy - cyW);
+        if (gAngleRad !== 0) targetCtx.rotate(gAngleRad);
+        if (gHas3D) applyGroup3DLift(targetCtx, gObj, gScatter, gFlip);
+        return;
+      }
+      applyPerspectivePlane(
+        targetCtx,
+        viewW,
+        viewH,
+        cxW + dxBase,
+        cyW + dyBase,
+        gx + dxBase,
+        gy + dyBase,
+        gAngleRad,
+        flatPlane ? 0 : sXw,
+        flatPlane ? 0 : sYw,
+        flatPlane ? 0 : hCWorld,
+        gObj,
+        gScatter,
+        gFlip,
+        gHas3D,
+        preMat
+      );
+    };
+
+    // Update dragged piece lift height smoothly once per frame (so table & receiver shadows match)
+    let dragLiftGlobal = 0;
+    if (state.dragGroup) {
+      const dlT = Math.min(1, Math.max(0, (now - state.dragPickupTime) / 120));
+      dragLiftGlobal = 1 - Math.pow(1 - dlT, 2);
+      let maxUnderH = 0;
+      if (state.physics3DEnabled) {
+        const dragWb = getGroupWorldBounds(state.dragGroup);
+        for (let gi = 0; gi < drawGroups.length; gi++) {
+          const lg = drawGroups[gi];
+          if (lg === state.dragGroup) break;
+          const lwb = getGroupWorldBounds(lg);
+          if (
+            lwb.maxX < dragWb.minX - 6 || lwb.minX > dragWb.maxX + 6 ||
+            lwb.maxY < dragWb.minY - 6 || lwb.minY > dragWb.maxY + 6
+          ) {
+            continue;
+          }
+          const lSc = scatterMap ? scatterMap.get(lg.id) : null;
+          const lPose = lSc ? evalScatterAnimPose(lSc) : (!state.solved ? lg.restPose : null);
+          const lH = lPose && lPose.slopeWx !== undefined
+            ? Math.max(0, lPose.zCenter) * unitHeightWorld
+            : (lPose ? ((lPose.hBase !== undefined ? (lPose.hBase + (lPose.hTip !== undefined ? lPose.hTip : lPose.hBase)) * 0.5 : lPose.lift) * unitHeightWorld) : 0);
+          const topH = lH + topOffsetWGlobal;
+          if (topH > maxUnderH) maxUnderH = topH;
+        }
+      }
+      const targetDragH = Math.max(1.65 * slabHeightWorld, maxUnderH + 0.85 * slabHeightWorld) * dragLiftGlobal;
+      const dhDt = state.dragHeightLastTime ? Math.max(0.001, Math.min(0.05, (now - state.dragHeightLastTime) / 1000)) : (1 / 60);
+      state.dragHeightLastTime = now;
+      const dhBlend = 1 - Math.exp(-18 * dhDt);
+      state.dragHeightW += (targetDragH - state.dragHeightW) * dhBlend;
+      if (Math.abs(targetDragH - state.dragHeightW) > 0.15) {
+        state.needsRender = true;
+      }
+    }
+
+    const drawCasterShadowSolid = (targetCtx, c, dx, dy, withHinge, hPlaneW = 0, flatPlane = true, preMat = null) => {
+      if (c.perPieceCenters && c.isExpanded) {
+        targetCtx.fillStyle = '#000';
+        for (let pi = 0; pi < c.visiblePieces.length; pi++) {
+          const piece = c.visiblePieces[pi];
+          const pc = c.perPieceCenters[pi];
+          if (pc.skip) continue;
+          const ph = flatPlane ? hPlaneW : Math.max(0, hPlaneW + (pc.h - c.H_center));
+          targetCtx.save();
+          applyPlaneAtPivot(
+            targetCtx, pc.x, pc.y, c.drawX, c.drawY, c.angleRad,
+            c.slopeX_w, c.slopeY_w, ph, dx, dy,
+            c.group, c.scatterPose, c.flipPose, c.has3DXform, flatPlane, preMat
+          );
+          const xf = c.pieceTransforms[pi];
+          if (xf.amount > 0.0005) applyPieceCelebrationTransform(targetCtx, piece, xf);
+          targetCtx.fill(piece.path);
+          targetCtx.restore();
+        }
+        return;
+      }
+      targetCtx.save();
+      applyPlaneAtPivot(
+        targetCtx, c.pcx, c.pcy, c.drawX, c.drawY, c.angleRad,
+        c.slopeX_w, c.slopeY_w, hPlaneW, dx, dy,
+        c.group, c.scatterPose, c.flipPose, c.has3DXform, flatPlane, preMat
+      );
+      if (c.has3DXform && withHinge && !preMat) {
+        applyGroup3DHingeShadow(targetCtx, c.group, c.scatterPose);
+      }
+      targetCtx.fillStyle = '#000';
+      if (c.isExpanded) {
+        for (let pi = 0; pi < c.visiblePieces.length; pi++) {
+          const piece = c.visiblePieces[pi];
+          const xf = c.pieceTransforms[pi];
+          targetCtx.save();
+          if (xf.amount > 0.0005) applyPieceCelebrationTransform(targetCtx, piece, xf);
+          targetCtx.fill(piece.path);
+          targetCtx.restore();
+        }
+      } else {
+        const unified = getGroupUnifiedPath(c.group);
+        if (unified) {
+          targetCtx.fill(unified);
+        }
+      }
+      targetCtx.restore();
+    };
+
+    // Pass 0: Collect all shadow casters and render a single unified non-stacking table shadow layer
+    const shadowCasters = _renderShadowCasters;
+    shadowCasters.length = 0;
+    const anyPossibleShadows = Boolean(
+      state.physics3DEnabled ||
+      state.dragGroup ||
+      flipMap ||
+      state.winCelebration ||
+      state.solvedHoverAnimating ||
+      state.solvedHoverWorld
+    );
+    if (anyPossibleShadows) {
+      const clampSh = (v) => Math.max(-0.35, Math.min(0.45, v));
+      const shadowViewPad = 140;
+      for (let gi = 0; gi < drawGroups.length; gi++) {
+        const group = drawGroups[gi];
+        const isCelebratingGroup = Boolean(state.winCelebration && state.groups.length === 1 && state.groups[0] === group);
+        const scatterAnim = scatterMap ? scatterMap.get(group.id) : null;
+        const flipAnim = flipMap ? flipMap.get(group.id) : null;
+        const isDragged = group === state.dragGroup;
+        const isHoverPartingGroup = Boolean(
+          !isCelebratingGroup &&
+          !scatterAnim &&
+          !state.winCelebration &&
+          state.solvedHoverStates &&
+          state.partingGroupIds.has(group.id)
+        );
+        const isCelebrationSpread = isCelebratingGroup && celActiveSpread && cel && cel.pieceSeeds;
+        const isExpanded = isCelebrationSpread || isHoverPartingGroup;
+
+        let scatterPose = null;
+        let scatterLift = 0;
+        let drawX = group.x;
+        let drawY = group.y;
+        let drawAngleDeg = group.angleDeg;
+        if (scatterAnim) {
+          scatterPose = evalScatterAnimPose(scatterAnim);
+          drawX = scatterPose.x;
+          drawY = scatterPose.y;
+          drawAngleDeg = scatterPose.angleDeg;
+          scatterLift = scatterPose.lift;
+        } else if (!isDragged && !state.solved && group.restPose) {
+          scatterPose = group.restPose;
+          scatterLift = scatterPose.lift;
+        }
+        const flipPose = flipAnim ? evalFlipAnimPose(flipAnim, now) : null;
+        const castsShadow = state.physics3DEnabled
+          ? (isDragged || isExpanded || flipPose !== null || Boolean(scatterPose && (scatterPose.supportedInStack || scatterLift > 0.001)))
+          : (isDragged || isExpanded || flipPose !== null);
+        if (!castsShadow) continue;
+
+        const wb = getGroupWorldBounds(group);
+        if (
+          !isCelebratingGroup &&
+          !scatterAnim &&
+          !flipAnim &&
+          (wb.maxX < viewMinX - shadowViewPad ||
+          wb.minX > viewMaxX + shadowViewPad ||
+          wb.maxY < viewMinY - shadowViewPad ||
+          wb.minY > viewMaxY + shadowViewPad)
+        ) {
+          continue;
+        }
+
+        if (isDragged && !scatterPose) {
+          const dragLiftScale = 1 + 0.085 * dragLiftGlobal;
+          scatterPose = {
+            x: drawX,
+            y: drawY,
+            angleDeg: drawAngleDeg,
+            lift: dragLiftGlobal,
+            liftScale: dragLiftScale,
+            scaleX: dragLiftScale,
+            scaleY: dragLiftScale,
+            skewX: 0,
+            skewY: 0,
+            tiltDirRad: 0
+          };
+          scatterLift = dragLiftGlobal;
+        }
+
+        const angleRad = drawAngleDeg * (Math.PI / 180);
+        const flipLift = flipPose ? flipPose.lift : 0;
+        const has3DXform = scatterLift > 0.001 || flipPose !== null || Boolean(group.faceDown);
+        const shadowBaseZ = scatterPose && scatterPose.hBase !== undefined ? scatterPose.hBase : scatterLift;
+        const shadowTipZ = scatterPose && scatterPose.hTip !== undefined ? scatterPose.hTip : scatterLift;
+        const zMean = (shadowBaseZ + shadowTipZ) * 0.5;
+        const lbGroup = group.localBounds;
+        const groupCenterW = localToWorld(
+          group,
+          (lbGroup.minX + lbGroup.maxX) * 0.5,
+          (lbGroup.minY + lbGroup.maxY) * 0.5
+        );
+        const pcx = (scatterPose && scatterPose.pivX !== undefined) ? scatterPose.pivX : groupCenterW.x;
+        const pcy = (scatterPose && scatterPose.pivY !== undefined) ? scatterPose.pivY : groupCenterW.y;
+        let slopeX_w = 0;
+        let slopeY_w = 0;
+        let H_center = 0;
+        if (isDragged) {
+          H_center = state.dragHeightW + flipLift * slabHeightWorld;
+        } else if (scatterPose && scatterPose.slopeWx !== undefined) {
+          slopeX_w = scatterPose.slopeWx * unitHeightWorld;
+          slopeY_w = scatterPose.slopeWy * unitHeightWorld;
+          H_center = (Math.max(0, scatterPose.zCenter) + flipLift * 0.28) * unitHeightWorld;
+        } else {
+          H_center = (zMean + flipLift * 0.28) * unitHeightWorld;
+        }
+
+        const flipEdgeMag = flipPose ? (flipPose.edgeFactor * cardThickness * 2.2 * (flipPose.signedScaleX >= 0 ? -1 : 1)) : 0;
+        const thickDx = cardThickness > 0
+          ? (cardThickness * 0.55 * lightX * (flipPose ? flipPose.scaleWidth : 1) + Math.cos(angleRad) * flipEdgeMag)
+          : 0;
+        const thickDy = cardThickness > 0
+          ? (cardThickness * 1.05 * lightY * (1 + 0.22 * (shadowTipZ - shadowBaseZ)) + Math.sin(angleRad) * flipEdgeMag)
+          : 0;
+        const baseThickDx = thickDx * viewFlatBlend;
+        const baseThickDy = thickDy * viewFlatBlend;
+
+        const hasTiltSlope = !isDragged && !isExpanded && (Math.abs(slopeX_w) > 0.0005 || Math.abs(slopeY_w) > 0.0005);
+        const tiltShadowMat = hasTiltSlope
+          ? [
+            1 + clampSh(lightX * slopeX_w),
+            clampSh(lightY * slopeX_w),
+            clampSh(lightX * slopeY_w),
+            1 + clampSh(lightY * slopeY_w)
+          ]
+          : null;
+        const effectiveH = isDragged ? H_center : Math.max(0, hasTiltSlope ? H_center : zMean * unitHeightWorld);
+        const floorPadH = (!isDragged && !isExpanded && hasTiltSlope) ? (slabHeightWorld * 0.28) : 0;
+        const tableShadowDx = isExpanded
+          ? (baseThickDx + 2.6 * lightX)
+          : (hasTiltSlope
+            ? (Math.max(-96, Math.min(96, lightX * (effectiveH + floorPadH))) + 8 * lightX * flipLift)
+            : (baseThickDx + Math.max(-96, Math.min(96, lightX * (2.6 + effectiveH))) + 8 * lightX * flipLift));
+        const tableShadowDy = isExpanded
+          ? (baseThickDy + 4.2 * lightY)
+          : (hasTiltSlope
+            ? (Math.max(-115, Math.min(115, lightY * (effectiveH + floorPadH))) + 14 * lightY * flipLift)
+            : (baseThickDy + Math.max(-115, Math.min(115, lightY * (2.6 + effectiveH))) + 14 * lightY * flipLift));
+        const wbW = wb.maxX - wb.minX;
+        const wbH = wb.maxY - wb.minY;
+        const padWorld = 64 + Math.abs(tableShadowDx) + Math.abs(tableShadowDy) +
+          (Math.abs(H_center) + slabHeightWorld) * tanViewPitch + Math.abs(slopeX_w * wbW) + Math.abs(slopeY_w * wbH);
+
+        let visiblePieces = null;
+        let pieceTransforms = null;
+        let perPieceCenters = null;
+        if (isExpanded) {
+          visiblePieces = group.pieces;
+          pieceTransforms = new Array(visiblePieces.length);
+          if (isCelebrationSpread) {
+            for (let pi = 0; pi < visiblePieces.length; pi++) {
+              const piece = visiblePieces[pi];
+              pieceTransforms[pi] = evalPieceCelebration(
+                piece,
+                cel.pieceSeeds[piece.id],
+                celT,
+                cel.maxExpand,
+                boardCx,
+                boardCy
+              );
+            }
+          } else {
+            for (let pi = 0; pi < visiblePieces.length; pi++) {
+              pieceTransforms[pi] = state.solvedHoverStates[visiblePieces[pi].id];
+            }
+          }
+          if (usePersp3D && (tiltedNow || H_center > 0.01 || topOffsetWGlobal > 0.01)) {
+            const cosD = Math.cos(angleRad);
+            const sinD = Math.sin(angleRad);
+            perPieceCenters = visiblePieces.map((piece) => {
+              const wx = drawX + cosD * piece.centerX - sinD * piece.centerY;
+              const wy = drawY + sinD * piece.centerX + cosD * piece.centerY;
+              const hp = Math.max(0, H_center + slopeX_w * (wx - pcx) + slopeY_w * (wy - pcy));
+              const info = getPerspInfoAt(wx, wy, hp + topOffsetWGlobal, viewW, viewH);
+              const maxDim = Math.max(piece.bbox.w, piece.bbox.h);
+              const screenSize = maxDim * state.camera.zoom * info.persp;
+              let skip = info.dist < info.D * 0.42;
+              if (!skip) {
+                const r = screenSize * 1.2 + 8;
+                if (info.x < -r || info.x > viewW + r || info.y < -r || info.y > viewH + r) skip = true;
+              }
+              return { x: wx, y: wy, h: hp, skip };
+            });
+          }
+        }
+
+        shadowCasters.push({
+          gi,
+          group,
+          drawX,
+          drawY,
+          angleRad,
+          scatterPose,
+          flipPose,
+          has3DXform,
+          hasScatterAnim: Boolean(scatterAnim),
+          hasFlipAnim: Boolean(flipAnim),
+          pcx,
+          pcy,
+          H_center,
+          slopeX_w,
+          slopeY_w,
+          baseThickDx,
+          baseThickDy,
+          wb,
+          padWorld,
+          effectiveH,
+          hasTiltSlope,
+          tiltShadowMat,
+          tableShadowDx,
+          tableShadowDy,
+          isDragged,
+          isExpanded,
+          visiblePieces,
+          pieceTransforms,
+          perPieceCenters
+        });
+      }
+
+      if (shadowCasters.length) {
+        const { smCanvas, smCtx } = getShadowMaskCanvas(canvas.width, canvas.height);
+        smCtx.globalCompositeOperation = 'source-over';
+        smCtx.setTransform(1, 0, 0, 1, 0, 0);
+        smCtx.clearRect(0, 0, canvas.width, canvas.height);
+        smCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (!usePersp3D) {
+          smCtx.translate(state.camera.x, state.camera.y);
+          smCtx.scale(state.camera.zoom, state.camera.zoom);
+        }
+        for (let ci = 0; ci < shadowCasters.length; ci++) {
+          const c = shadowCasters[ci];
+          drawCasterShadowSolid(smCtx, c, c.tableShadowDx, c.tableShadowDy, !c.isDragged && !c.isExpanded, 0, true, c.tiltShadowMat);
+        }
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = UNIFORM_SHADOW_ALPHA;
+        ctx.drawImage(smCanvas, 0, 0);
+        ctx.restore();
+      }
+    }
+
+    // Helper: render merged uniform-alpha shadows cast by all higher overlapping casters onto a receiver group
+    const drawReceiverShadowsOnGroup = (
+      rGi,
+      rGroup,
+      rWb,
+      rPcx,
+      rPcy,
+      rDrawX,
+      rDrawY,
+      rAngleRad,
+      rHCenter,
+      rTopOffsetW,
+      rSlopeXw,
+      rSlopeYw,
+      rScatterPose,
+      rFlipPose,
+      rHas3DXform
+    ) => {
+      if (!shadowCasters.length || state.solved) return;
+      if (state.physics3DEnabled && pieceScreenSize < 14 && viewPitch <= 0.03) return;
+      const hLowerTop = rHCenter + rTopOffsetW;
+      _renderCastersAbove.length = 0;
+      for (let ci = 0; ci < shadowCasters.length; ci++) {
+        const c = shadowCasters[ci];
+        if (c.gi <= rGi || c.isExpanded) continue;
+        const allowMask = state.physics3DEnabled
+          ? (c.isDragged || c.hasScatterAnim || c.hasFlipAnim || totalGroupCount <= 90)
+          : (c.isDragged || c.hasFlipAnim);
+        if (!allowMask) continue;
+        if (
+          rWb.maxX < c.wb.minX - c.padWorld || rWb.minX > c.wb.maxX + c.padWorld ||
+          rWb.maxY < c.wb.minY - c.padWorld || rWb.minY > c.wb.maxY + c.padWorld
+        ) {
+          continue;
+        }
+        if (state.physics3DEnabled && (c.effectiveH - hLowerTop) <= -slabHeightWorld * 0.65) {
+          continue;
+        }
+        _renderCastersAbove.push(c);
+      }
+      if (!_renderCastersAbove.length) return;
+
+      const rPad = 14 + (Math.abs(rHCenter) + slabHeightWorld) * tanViewPitch;
+      const wx0 = rWb.minX - rPad;
+      const wy0 = rWb.minY - rPad;
+      const wx1 = rWb.maxX + rPad;
+      const wy1 = rWb.maxY + rPad;
+      let sx0, sy0, sx1, sy1;
+      if (usePersp3D) {
+        const hTopBound = Math.max(0, hLowerTop + slabHeightWorld);
+        const p0 = worldToTiltedScreen(wx0, wy0, viewW, viewH, 0);
+        const p1 = worldToTiltedScreen(wx1, wy0, viewW, viewH, 0);
+        const p2 = worldToTiltedScreen(wx1, wy1, viewW, viewH, 0);
+        const p3 = worldToTiltedScreen(wx0, wy1, viewW, viewH, 0);
+        const p4 = worldToTiltedScreen(wx0, wy0, viewW, viewH, hTopBound);
+        const p5 = worldToTiltedScreen(wx1, wy0, viewW, viewH, hTopBound);
+        const p6 = worldToTiltedScreen(wx1, wy1, viewW, viewH, hTopBound);
+        const p7 = worldToTiltedScreen(wx0, wy1, viewW, viewH, hTopBound);
+        const minPx = Math.min(p0.x, p1.x, p2.x, p3.x, p4.x, p5.x, p6.x, p7.x);
+        const minPy = Math.min(p0.y, p1.y, p2.y, p3.y, p4.y, p5.y, p6.y, p7.y);
+        const maxPx = Math.max(p0.x, p1.x, p2.x, p3.x, p4.x, p5.x, p6.x, p7.x);
+        const maxPy = Math.max(p0.y, p1.y, p2.y, p3.y, p4.y, p5.y, p6.y, p7.y);
+        sx0 = Math.max(0, Math.floor(minPx * dpr));
+        sy0 = Math.max(0, Math.floor(minPy * dpr));
+        sx1 = Math.min(canvas.width, Math.ceil(maxPx * dpr));
+        sy1 = Math.min(canvas.height, Math.ceil(maxPy * dpr));
+      } else {
+        sx0 = Math.max(0, Math.floor((wx0 * state.camera.zoom + state.camera.x) * dpr));
+        sy0 = Math.max(0, Math.floor((wy0 * state.camera.zoom + state.camera.y) * dpr));
+        sx1 = Math.min(canvas.width, Math.ceil((wx1 * state.camera.zoom + state.camera.x) * dpr));
+        sy1 = Math.min(canvas.height, Math.ceil((wy1 * state.camera.zoom + state.camera.y) * dpr));
+      }
+      const sw = sx1 - sx0;
+      const sh = sy1 - sy0;
+      if (sw <= 0 || sh <= 0) return;
+
+      const { smCanvas, smCtx } = getShadowMaskCanvas(canvas.width, canvas.height);
+      smCtx.globalCompositeOperation = 'source-over';
+      smCtx.setTransform(1, 0, 0, 1, 0, 0);
+      smCtx.clearRect(sx0, sy0, sw, sh);
+      smCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (!usePersp3D) {
+        smCtx.translate(state.camera.x, state.camera.y);
+        smCtx.scale(state.camera.zoom, state.camera.zoom);
+      }
+
+      for (let ci = 0; ci < _renderCastersAbove.length; ci++) {
+        const c = _renderCastersAbove[ci];
+        let stepDx, stepDy;
+        if (!state.physics3DEnabled) {
+          stepDx = c.tableShadowDx;
+          stepDy = c.tableShadowDy;
+        } else {
+          const deltaH = c.effectiveH - hLowerTop;
+          const gapH = c.hasTiltSlope
+            ? (Math.max(0, deltaH) + slabHeightWorld * 0.14)
+            : Math.max(slabHeightWorld * 0.2, deltaH);
+          stepDx = (c.hasTiltSlope ? 0 : c.baseThickDx * 0.3) + Math.max(-52, Math.min(52, lightX * (c.hasTiltSlope ? gapH : (1.2 + gapH))));
+          stepDy = (c.hasTiltSlope ? 0 : c.baseThickDy * 0.3) + Math.max(-52, Math.min(52, lightY * (c.hasTiltSlope ? gapH : (1.2 + gapH))));
+        }
+        drawCasterShadowSolid(smCtx, c, stepDx, stepDy, false, hLowerTop, true, c.tiltShadowMat);
+      }
+
+      // Mask merged solid shadow strictly to the receiver's top silhouette
+      smCtx.globalCompositeOperation = 'destination-in';
+      smCtx.fillStyle = '#000';
+      const rPieces = rGroup.pieces;
+      if (usePersp3D && rPieces.length > 1) {
+        for (let lpi = 0; lpi < rPieces.length; lpi++) {
+          const lp = rPieces[lpi];
+          const lpw = localToWorld(rGroup, lp.centerX, lp.centerY);
+          const lpH = Math.max(0, rHCenter + rSlopeXw * (lpw.x - rPcx) + rSlopeYw * (lpw.y - rPcy)) + rTopOffsetW;
+          smCtx.save();
+          applyPlaneAtPivot(
+            smCtx, lpw.x, lpw.y, rDrawX, rDrawY, rAngleRad,
+            rSlopeXw, rSlopeYw, lpH, 0, 0,
+            rGroup, rScatterPose, rFlipPose, rHas3DXform, false
+          );
+          smCtx.fill(lp.path);
+          smCtx.restore();
+        }
+      } else {
+        smCtx.save();
+        applyPlaneAtPivot(
+          smCtx, rPcx, rPcy, rDrawX, rDrawY, rAngleRad,
+          rSlopeXw, rSlopeYw, hLowerTop, 0, 0,
+          rGroup, rScatterPose, rFlipPose, rHas3DXform, false
+        );
+        const unified = getGroupUnifiedPath(rGroup);
+        if (unified) smCtx.fill(unified);
+        smCtx.restore();
+      }
+      smCtx.globalCompositeOperation = 'source-over';
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = UNIFORM_SHADOW_ALPHA;
+      ctx.drawImage(smCanvas, sx0, sy0, sw, sh, sx0, sy0, sw, sh);
+      ctx.restore();
+    };
 
     for (let gi = 0; gi < drawGroups.length; gi++) {
       const group = drawGroups[gi];
@@ -5082,16 +6009,6 @@
           scatterLift = dragLift;
         }
       }
-      // Map viewport world AABB into group-local bounds for fast piece culling
-      const localViewBox = getRotatedBounds(
-        {
-          minX: viewMinX - drawX,
-          minY: viewMinY - drawY,
-          maxX: viewMaxX - drawX,
-          maxY: viewMaxY - drawY
-        },
-        -drawAngleDeg
-      );
       const isHoverPartingGroup = Boolean(
         !isCelebratingGroup &&
         !scatterAnim &&
@@ -5099,28 +6016,128 @@
         state.solvedHoverStates &&
         state.partingGroupIds.has(group.id)
       );
-      const invCullScale = (isCelebratingGroup && celActiveSpread && cel) ? (1 / (1 + cel.maxExpand * 1.35)) : 1;
-      const hoverCullPad = isHoverPartingGroup ? Math.max(40, (state.puzzle.avgCellSize || 80) * 0.55) : 0;
-      const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale - hoverCullPad;
-      const gMinY = boardCy + (localViewBox.minY - boardCy) * invCullScale - hoverCullPad;
-      const gMaxX = boardCx + (localViewBox.maxX - boardCx) * invCullScale + hoverCullPad;
-      const gMaxY = boardCy + (localViewBox.maxY - boardCy) * invCullScale + hoverCullPad;
 
-      // Collect only pieces visible inside the viewport
-      const visiblePieces = [];
-      for (let pi = 0; pi < group.pieces.length; pi++) {
-        const piece = group.pieces[pi];
-        const b = piece.bbox;
-        if (b.x + b.w < gMinX || b.x > gMaxX || b.y + b.h < gMinY || b.y > gMaxY) {
-          continue;
+      // Collect only pieces visible inside the viewport (skip per-piece culling for 1-piece groups)
+      let visiblePieces;
+      if (group.pieces.length === 1) {
+        visiblePieces = group.pieces;
+      } else {
+        const localViewBox = getRotatedBounds(
+          {
+            minX: viewMinX - drawX,
+            minY: viewMinY - drawY,
+            maxX: viewMaxX - drawX,
+            maxY: viewMaxY - drawY
+          },
+          -drawAngleDeg
+        );
+        const invCullScale = (isCelebratingGroup && celActiveSpread && cel) ? (1 / (1 + cel.maxExpand * 1.35)) : 1;
+        const hoverCullPad = isHoverPartingGroup ? Math.max(40, (state.puzzle.avgCellSize || 80) * 0.55) : 0;
+        const gMinX = boardCx + (localViewBox.minX - boardCx) * invCullScale - hoverCullPad;
+        const gMinY = boardCy + (localViewBox.minY - boardCy) * invCullScale - hoverCullPad;
+        const gMaxX = boardCx + (localViewBox.maxX - boardCx) * invCullScale + hoverCullPad;
+        const gMaxY = boardCy + (localViewBox.maxY - boardCy) * invCullScale + hoverCullPad;
+
+        visiblePieces = [];
+        for (let pi = 0; pi < group.pieces.length; pi++) {
+          const piece = group.pieces[pi];
+          const b = piece.bbox;
+          if (b.x + b.w < gMinX || b.x > gMaxX || b.y + b.h < gMinY || b.y > gMaxY) {
+            continue;
+          }
+          visiblePieces.push(piece);
         }
-        visiblePieces.push(piece);
+        if (!visiblePieces.length) continue;
       }
-      if (!visiblePieces.length) continue;
 
       const angleRad = drawAngleDeg * (Math.PI / 180);
       const isCelebrationSpread = isCelebratingGroup && celActiveSpread && cel && cel.pieceSeeds;
       const isExpanded = isCelebrationSpread || isHoverPartingGroup;
+      const has3DXform = scatterLift > 0.001 || flipPose !== null || Boolean(group.faceDown);
+
+      // Ultra-fast flat 2D path (light mode & flat 2D groups with no 3D/shadow/expansion)
+      if (
+        !usePersp3D &&
+        cardThickness === 0 &&
+        !has3DXform &&
+        !isExpanded &&
+        !isDragged &&
+        !visualFaceDown &&
+        celGlowAlpha <= 0 &&
+        !(state.physics3DEnabled && scatterPose && scatterPose.supportedInStack)
+      ) {
+        ctx.save();
+        ctx.translate(drawX, drawY);
+        if (angleRad !== 0) ctx.rotate(angleRad);
+
+        for (let pi = 0; pi < visiblePieces.length; pi++) {
+          const piece = visiblePieces[pi];
+          const sp = useSpriteAtlas ? getPieceSprite(piece) : null;
+          if (sp) {
+            ctx.drawImage(sp.canvas, sp.sx, sp.sy, sp.sw, sp.sh, sp.dx, sp.dy, sp.dw, sp.dh);
+          } else {
+            ctx.save();
+            ctx.clip(piece.path);
+            const pad = 1.5;
+            const bx = Math.max(0, piece.bbox.x - pad);
+            const by = Math.max(0, piece.bbox.y - pad);
+            const br = Math.min(state.puzzle.boardW, piece.bbox.x + piece.bbox.w + pad);
+            const bb = Math.min(state.puzzle.boardH, piece.bbox.y + piece.bbox.h + pad);
+            const bw = br - bx;
+            const bh = bb - by;
+            if (bw > 0 && bh > 0) {
+              const sx = Math.max(0, bx * srcScale);
+              const sy = Math.max(0, by * srcScale);
+              const sw = Math.min(srcW - sx, bw * srcScale);
+              const sh = Math.min(srcH - sy, bh * srcScale);
+              ctx.drawImage(state.sourceCanvas, sx, sy, sw, sh, bx, by, bw, bh);
+            }
+            ctx.restore();
+          }
+        }
+
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (group.pieces.length === 1) {
+          const pPath = group.pieces[0].path;
+          if (detailedEdges && totalGroupCount <= 400) {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+            ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+            ctx.stroke(pPath);
+          }
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+          ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
+          ctx.stroke(pPath);
+        } else {
+          const outlines = getGroupOutlinePaths(group, piecesById);
+          if (outlines) {
+            if (showInternalSeams && outlines.innerPath) {
+              ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+              ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
+              ctx.stroke(outlines.innerPath);
+            }
+            if (detailedEdges) {
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+              ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+              ctx.stroke(outlines.outerPath);
+            }
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+            ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
+            ctx.stroke(outlines.outerPath);
+          }
+        }
+
+        ctx.restore();
+        if (shadowCasters.length) {
+          const lbFast = group.localBounds;
+          const gcFast = localToWorld(group, (lbFast.minX + lbFast.maxX) * 0.5, (lbFast.minY + lbFast.maxY) * 0.5);
+          drawReceiverShadowsOnGroup(
+            gi, group, wb, gcFast.x, gcFast.y, drawX, drawY, angleRad,
+            0, 0, 0, 0, null, null, false
+          );
+        }
+        continue;
+      }
       let pieceTransforms = null;
       if (isCelebrationSpread) {
         pieceTransforms = new Array(visiblePieces.length);
@@ -5143,7 +6160,6 @@
       }
 
       const flipLift = flipPose ? flipPose.lift : 0;
-      const has3DXform = scatterLift > 0.001 || flipPose !== null || Boolean(group.faceDown);
       const shadowBaseZ = scatterPose && scatterPose.hBase !== undefined ? scatterPose.hBase : scatterLift;
       const shadowTipZ = scatterPose && scatterPose.hTip !== undefined ? scatterPose.hTip : scatterLift;
       const zMean = (shadowBaseZ + shadowTipZ) * 0.5;
@@ -5159,26 +6175,6 @@
       let slopeY_w = 0;
       let H_center = 0;
       if (isDragged) {
-        let maxUnderH = 0;
-        for (let li = 0; li < lowerRenderedList.length; li++) {
-          const lg = lowerRenderedList[li];
-          if (
-            lg.wb.maxX < wb.minX - 6 || lg.wb.minX > wb.maxX + 6 ||
-            lg.wb.maxY < wb.minY - 6 || lg.wb.minY > wb.maxY + 6
-          ) {
-            continue;
-          }
-          const topH = lg.H_center + lg.topOffsetW;
-          if (topH > maxUnderH) maxUnderH = topH;
-        }
-        const targetDragH = Math.max(1.65 * slabHeightWorld, maxUnderH + 0.85 * slabHeightWorld) * dragLift;
-        const dhDt = state.dragHeightLastTime ? Math.max(0.001, Math.min(0.05, (now - state.dragHeightLastTime) / 1000)) : (1 / 60);
-        state.dragHeightLastTime = now;
-        const dhBlend = 1 - Math.exp(-18 * dhDt);
-        state.dragHeightW += (targetDragH - state.dragHeightW) * dhBlend;
-        if (Math.abs(targetDragH - state.dragHeightW) > 0.15) {
-          state.needsRender = true;
-        }
         H_center = state.dragHeightW + flipLift * slabHeightWorld;
       } else if (scatterPose && scatterPose.slopeWx !== undefined) {
         slopeX_w = scatterPose.slopeWx * unitHeightWorld;
@@ -5187,8 +6183,6 @@
       } else {
         H_center = (zMean + flipLift * 0.28) * unitHeightWorld;
       }
-      const lightX = state.light.dirX;
-      const lightY = state.light.dirY;
       const flipEdgeMag = flipPose ? (flipPose.edgeFactor * cardThickness * 2.2 * (flipPose.signedScaleX >= 0 ? -1 : 1)) : 0;
       const thickDx = cardThickness > 0
         ? (cardThickness * 0.55 * lightX * (flipPose ? flipPose.scaleWidth : 1) + Math.cos(angleRad) * flipEdgeMag)
@@ -5198,55 +6192,6 @@
         : 0;
       const baseThickDx = thickDx * viewFlatBlend;
       const baseThickDy = thickDy * viewFlatBlend;
-
-      const applyPlaneAtPivot = (
-        targetCtx,
-        cxW,
-        cyW,
-        gx,
-        gy,
-        gAngleRad,
-        sXw,
-        sYw,
-        hCWorld,
-        dxBase,
-        dyBase,
-        gObj,
-        gScatter,
-        gFlip,
-        gHas3D,
-        flatPlane,
-        preMat = null
-      ) => {
-        if (!usePersp3D) {
-          targetCtx.translate(cxW + dxBase, cyW + dyBase);
-          if (preMat) {
-            targetCtx.transform(preMat[0], preMat[1], preMat[2], preMat[3], 0, 0);
-          }
-          targetCtx.translate(gx - cxW, gy - cyW);
-          if (gAngleRad !== 0) targetCtx.rotate(gAngleRad);
-          if (gHas3D) applyGroup3DLift(targetCtx, gObj, gScatter, gFlip);
-          return;
-        }
-        applyPerspectivePlane(
-          targetCtx,
-          viewW,
-          viewH,
-          cxW + dxBase,
-          cyW + dyBase,
-          gx + dxBase,
-          gy + dyBase,
-          gAngleRad,
-          flatPlane ? 0 : sXw,
-          flatPlane ? 0 : sYw,
-          flatPlane ? 0 : hCWorld,
-          gObj,
-          gScatter,
-          gFlip,
-          gHas3D,
-          preMat
-        );
-      };
 
       const lbDraw = group.localBounds;
       const mirrorSumX = (group.faceDown && !flipPose) ? (lbDraw.minX + lbDraw.maxX) : null;
@@ -5333,253 +6278,8 @@
         }
       };
 
-      const hasTiltSlope = !isDragged && !isExpanded && (Math.abs(slopeX_w) > 0.0005 || Math.abs(slopeY_w) > 0.0005);
-      const clampSh = (v) => Math.max(-0.35, Math.min(0.45, v));
-      const tiltShadowMat = hasTiltSlope
-        ? [
-          1 + clampSh(lightX * slopeX_w),
-          clampSh(lightY * slopeX_w),
-          clampSh(lightX * slopeY_w),
-          1 + clampSh(lightY * slopeY_w)
-        ]
-        : null;
-
-      const drawShadowPass = (targetCtx, dx, dy, alpha, withHinge, hPlaneW = 0, flatPlane = true, preMat = null) => {
-        if (perPieceCenters && isExpanded) {
-          targetCtx.fillStyle = `rgba(0, 0, 0, ${alpha})`;
-          for (let pi = 0; pi < visiblePieces.length; pi++) {
-            const piece = visiblePieces[pi];
-            const pc = perPieceCenters[pi];
-            if (pc.skip) continue;
-            const ph = flatPlane ? hPlaneW : Math.max(0, hPlaneW + (pc.h - H_center));
-            targetCtx.save();
-            applyPlaneAtPivot(
-              targetCtx, pc.x, pc.y, drawX, drawY, angleRad,
-              slopeX_w, slopeY_w, ph, dx, dy,
-              group, scatterPose, flipPose, has3DXform, flatPlane, preMat
-            );
-            const xf = pieceTransforms[pi];
-            if (xf.amount > 0.0005) applyPieceCelebrationTransform(targetCtx, piece, xf);
-            targetCtx.fill(piece.path);
-            targetCtx.restore();
-          }
-          return;
-        }
-        targetCtx.save();
-        applyPlaneAtPivot(
-          targetCtx, pcx, pcy, drawX, drawY, angleRad,
-          slopeX_w, slopeY_w, hPlaneW, dx, dy,
-          group, scatterPose, flipPose, has3DXform, flatPlane, preMat
-        );
-        if (has3DXform && withHinge && !preMat) {
-          applyGroup3DHingeShadow(targetCtx, group, scatterPose);
-        }
-        targetCtx.fillStyle = `rgba(0, 0, 0, ${alpha})`;
-        if (isExpanded) {
-          for (let pi = 0; pi < visiblePieces.length; pi++) {
-            const piece = visiblePieces[pi];
-            const xf = pieceTransforms[pi];
-            targetCtx.save();
-            if (xf.amount > 0.0005) applyPieceCelebrationTransform(targetCtx, piece, xf);
-            targetCtx.fill(piece.path);
-            targetCtx.restore();
-          }
-        } else {
-          const unified = getGroupUnifiedPath(group);
-          if (unified) {
-            targetCtx.fill(unified);
-          }
-        }
-        targetCtx.restore();
-      };
-
-      // 1. Drop shadow pass: dynamic height-reactive shadows onto lower pieces & table
-      //    (flat pieces resting directly on the table sit flush on their extruded 3D cardboard base)
-      const castsShadow = isDragged || isExpanded || flipPose !== null ||
-        Boolean(scatterPose && (scatterPose.supportedInStack || scatterLift > 0.001));
-      if (castsShadow) {
-        const effectiveH = isDragged ? H_center : Math.max(0, hasTiltSlope ? H_center : zMean * unitHeightWorld);
-        const floorPadH = (!isDragged && !isExpanded && hasTiltSlope) ? (slabHeightWorld * 0.28) : 0;
-        const tableShadowDx = isExpanded
-          ? (baseThickDx + 2.6 * lightX)
-          : (hasTiltSlope
-            ? (Math.max(-96, Math.min(96, lightX * (effectiveH + floorPadH))) + 8 * lightX * flipLift)
-            : (baseThickDx + Math.max(-96, Math.min(96, lightX * (2.6 + effectiveH))) + 8 * lightX * flipLift));
-        const tableShadowDy = isExpanded
-          ? (baseThickDy + 4.2 * lightY)
-          : (hasTiltSlope
-            ? (Math.max(-115, Math.min(115, lightY * (effectiveH + floorPadH))) + 14 * lightY * flipLift)
-            : (baseThickDy + Math.max(-115, Math.min(115, lightY * (2.6 + effectiveH))) + 14 * lightY * flipLift));
-        const tableLayers = Math.max(0.24, effectiveH / Math.max(1, slabHeightWorld));
-        const tableAlpha = isExpanded
-          ? 0.28
-          : (isDragged
-            ? Math.max(0.18, Math.min(0.40, 0.36 - 0.015 * tableLayers))
-            : Math.max(0.16, Math.min(0.38, 0.30 - 0.008 * tableLayers + 0.10 * flipLift)));
-
-        const wbW = wb.maxX - wb.minX;
-        const wbH = wb.maxY - wb.minY;
-        const padWorld = 64 + Math.abs(tableShadowDx) + Math.abs(tableShadowDy) +
-          (Math.abs(H_center) + slabHeightWorld) * tanViewPitch + Math.abs(slopeX_w * wbW) + Math.abs(slopeY_w * wbH);
-
-        let overlappingLowers = null;
-        const allowComplexMask = isDragged || Boolean(scatterAnim) || Boolean(flipAnim) || totalGroupCount <= 90;
-        if (allowComplexMask && !isExpanded && (isDragged || (scatterPose && scatterPose.supportedInStack)) && lowerRenderedList.length && (pieceScreenSize >= 14 || viewPitch > 0.03)) {
-          overlappingLowers = [];
-          for (let li = 0; li < lowerRenderedList.length; li++) {
-            const lg = lowerRenderedList[li];
-            if (
-              lg.wb.maxX < wb.minX - padWorld || lg.wb.minX > wb.maxX + padWorld ||
-              lg.wb.maxY < wb.minY - padWorld || lg.wb.minY > wb.maxY + padWorld
-            ) {
-              continue;
-            }
-            overlappingLowers.push(lg);
-          }
-          if (overlappingLowers.length > 5) {
-            overlappingLowers = overlappingLowers.slice(overlappingLowers.length - 5);
-          }
-        }
-
-        if (overlappingLowers && overlappingLowers.length) {
-          const wx0 = wb.minX - padWorld;
-          const wy0 = wb.minY - padWorld;
-          const wx1 = wb.maxX + padWorld;
-          const wy1 = wb.maxY + padWorld;
-          let sx0, sy0, sx1, sy1;
-          if (usePersp3D) {
-            const hTopBound = Math.max(0, H_center + slabHeightWorld);
-            const pts = [
-              worldToTiltedScreen(wx0, wy0, viewW, viewH, 0),
-              worldToTiltedScreen(wx1, wy0, viewW, viewH, 0),
-              worldToTiltedScreen(wx1, wy1, viewW, viewH, 0),
-              worldToTiltedScreen(wx0, wy1, viewW, viewH, 0),
-              worldToTiltedScreen(wx0, wy0, viewW, viewH, hTopBound),
-              worldToTiltedScreen(wx1, wy0, viewW, viewH, hTopBound),
-              worldToTiltedScreen(wx1, wy1, viewW, viewH, hTopBound),
-              worldToTiltedScreen(wx0, wy1, viewW, viewH, hTopBound)
-            ];
-            let minPx = Infinity, minPy = Infinity, maxPx = -Infinity, maxPy = -Infinity;
-            for (let ki = 0; ki < pts.length; ki++) {
-              if (pts[ki].x < minPx) minPx = pts[ki].x;
-              if (pts[ki].y < minPy) minPy = pts[ki].y;
-              if (pts[ki].x > maxPx) maxPx = pts[ki].x;
-              if (pts[ki].y > maxPy) maxPy = pts[ki].y;
-            }
-            sx0 = Math.max(0, Math.floor(minPx * dpr));
-            sy0 = Math.max(0, Math.floor(minPy * dpr));
-            sx1 = Math.min(canvas.width, Math.ceil(maxPx * dpr));
-            sy1 = Math.min(canvas.height, Math.ceil(maxPy * dpr));
-          } else {
-            sx0 = Math.max(0, Math.floor((wx0 * state.camera.zoom + state.camera.x) * dpr));
-            sy0 = Math.max(0, Math.floor((wy0 * state.camera.zoom + state.camera.y) * dpr));
-            sx1 = Math.min(canvas.width, Math.ceil((wx1 * state.camera.zoom + state.camera.x) * dpr));
-            sy1 = Math.min(canvas.height, Math.ceil((wy1 * state.camera.zoom + state.camera.y) * dpr));
-          }
-          const sw = sx1 - sx0;
-          const sh = sy1 - sy0;
-
-          if (sw > 0 && sh > 0) {
-            const { smCanvas, smCtx } = getShadowMaskCanvas(canvas.width, canvas.height);
-            const fillLowerGroupMask = (lg, topOnly) => {
-              const lPieces = lg.group.pieces;
-              const passCount = topOnly ? 1 : 2;
-              for (let pass = 0; pass < passCount; pass++) {
-                const pDx = pass === 1 ? lg.baseThickDx : 0;
-                const pDy = pass === 1 ? lg.baseThickDy : 0;
-                const pHOff = pass === 0 ? lg.topOffsetW : 0;
-                if (usePersp3D && lPieces.length > 1) {
-                  for (let lpi = 0; lpi < lPieces.length; lpi++) {
-                    const lp = lPieces[lpi];
-                    const lpw = localToWorld(lg.group, lp.centerX, lp.centerY);
-                    const lpH = Math.max(0, lg.H_center + lg.slopeX_w * (lpw.x - lg.pcx) + lg.slopeY_w * (lpw.y - lg.pcy)) + pHOff;
-                    smCtx.save();
-                    applyPlaneAtPivot(
-                      smCtx, lpw.x, lpw.y, lg.drawX, lg.drawY, lg.angleRad,
-                      lg.slopeX_w, lg.slopeY_w, lpH, pDx, pDy,
-                      lg.group, lg.scatterPose, lg.flipPose, lg.has3DXform, false
-                    );
-                    smCtx.fill(lp.path);
-                    smCtx.restore();
-                  }
-                } else {
-                  smCtx.save();
-                  applyPlaneAtPivot(
-                    smCtx, lg.pcx, lg.pcy, lg.drawX, lg.drawY, lg.angleRad,
-                    lg.slopeX_w, lg.slopeY_w, lg.H_center + pHOff, pDx, pDy,
-                    lg.group, lg.scatterPose, lg.flipPose, lg.has3DXform, false
-                  );
-                  for (let lpi = 0; lpi < lPieces.length; lpi++) {
-                    smCtx.fill(lPieces[lpi].path);
-                  }
-                  smCtx.restore();
-                }
-              }
-            };
-
-            const prepareSmCtx = () => {
-              smCtx.globalCompositeOperation = 'source-over';
-              smCtx.setTransform(1, 0, 0, 1, 0, 0);
-              smCtx.clearRect(sx0, sy0, sw, sh);
-              smCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-              if (!usePersp3D) {
-                smCtx.translate(state.camera.x, state.camera.y);
-                smCtx.scale(state.camera.zoom, state.camera.zoom);
-              }
-            };
-
-            // 1a. Table shadow (z = 0) masked outside all overlapping lower pieces
-            prepareSmCtx();
-            drawShadowPass(smCtx, tableShadowDx, tableShadowDy, tableAlpha, !isDragged, 0, true, tiltShadowMat);
-            smCtx.globalCompositeOperation = 'destination-out';
-            smCtx.fillStyle = '#000';
-            for (let oi = 0; oi < overlappingLowers.length; oi++) {
-              fillLowerGroupMask(overlappingLowers[oi], false);
-            }
-            smCtx.globalCompositeOperation = 'source-over';
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.drawImage(smCanvas, sx0, sy0, sw, sh, sx0, sy0, sw, sh);
-            ctx.restore();
-
-            // 1b. Height-reactive stepped shadows cast directly onto each overlapping lower piece
-            for (let oi = 0; oi < overlappingLowers.length; oi++) {
-              const lg = overlappingLowers[oi];
-              const hLowerTop = lg.H_center + lg.topOffsetW;
-              const deltaH = effectiveH - hLowerTop;
-              if (deltaH <= -slabHeightWorld * 0.65) continue;
-              const gapH = hasTiltSlope
-                ? (Math.max(0, deltaH) + slabHeightWorld * 0.14)
-                : Math.max(slabHeightWorld * 0.2, deltaH);
-              const stepDx = (hasTiltSlope ? 0 : baseThickDx * 0.3) + Math.max(-52, Math.min(52, lightX * (hasTiltSlope ? gapH : (1.2 + gapH))));
-              const stepDy = (hasTiltSlope ? 0 : baseThickDy * 0.3) + Math.max(-52, Math.min(52, lightY * (hasTiltSlope ? gapH : (1.2 + gapH))));
-              const stepAlpha = Math.max(0.16, Math.min(0.32, 0.30 - 0.008 * (gapH / Math.max(1, slabHeightWorld))));
-
-              prepareSmCtx();
-              drawShadowPass(smCtx, stepDx, stepDy, stepAlpha, false, hLowerTop, true, tiltShadowMat);
-              smCtx.globalCompositeOperation = 'destination-in';
-              smCtx.fillStyle = '#000';
-              fillLowerGroupMask(lg, true);
-              if (oi + 1 < overlappingLowers.length) {
-                smCtx.globalCompositeOperation = 'destination-out';
-                for (let oj = oi + 1; oj < overlappingLowers.length; oj++) {
-                  fillLowerGroupMask(overlappingLowers[oj], false);
-                }
-              }
-              smCtx.globalCompositeOperation = 'source-over';
-              ctx.save();
-              ctx.setTransform(1, 0, 0, 1, 0, 0);
-              ctx.drawImage(smCanvas, sx0, sy0, sw, sh, sx0, sy0, sw, sh);
-              ctx.restore();
-            }
-          }
-        } else {
-          drawShadowPass(ctx, tableShadowDx, tableShadowDy, tableAlpha, !isDragged && !isExpanded, 0, true, tiltShadowMat);
-        }
-      }
-
       // 1.5 Extruded physical 3D cardboard solid mesh (real shaded side-wall quads)
-      const topOffsetW = cardThickness > 0 ? slabHeightWorld : 0;
+      const topOffsetW = topOffsetWGlobal;
       if (cardThickness > 0) {
         const useSolidMesh = !isExpanded && (tiltedNow || (pieceScreenSize >= 24 && totalGroupCount <= 400));
         if (useSolidMesh) {
@@ -5588,34 +6288,58 @@
           const mirrorNormSign = (group.faceDown && !flipPose) ? -1 : 1;
           const localLx = Math.cos(lightAngle) * mirrorNormSign;
           const localLy = Math.sin(lightAngle);
-          const buckets = Array.from({ length: 12 }, () => []);
-          const rimSegs = detailedEdges ? [] : null;
+          for (let bi = 0; bi < 12; bi++) _renderWallBuckets[bi].length = 0;
+          const buckets = _renderWallBuckets;
+          _renderRimSegs.length = 0;
+          const rimSegs = detailedEdges ? _renderRimSegs : null;
+
+          let sharedMBot = null;
+          let sharedMTop = null;
+          if (!perPieceCenters) {
+            ctx.save();
+            applyPlaneAtPivot(
+              ctx, pcx, pcy, drawX, drawY, angleRad,
+              slopeX_w, slopeY_w, H_center, baseThickDx, baseThickDy,
+              group, scatterPose, flipPose, has3DXform, false
+            );
+            sharedMBot = ctx.getTransform();
+            ctx.restore();
+
+            ctx.save();
+            applyPlaneAtPivot(
+              ctx, pcx, pcy, drawX, drawY, angleRad,
+              slopeX_w, slopeY_w, H_center + topOffsetW, 0, 0,
+              group, scatterPose, flipPose, has3DXform, false
+            );
+            sharedMTop = ctx.getTransform();
+            ctx.restore();
+          }
 
           for (let pi = 0; pi < visiblePieces.length; pi++) {
             const piece = visiblePieces[pi];
             const pc = perPieceCenters ? perPieceCenters[pi] : null;
             if (pc && pc.skip) continue;
-            const cxW = pc ? pc.x : pcx;
-            const cyW = pc ? pc.y : pcy;
-            const hBot = pc ? pc.h : H_center;
+            let mBot = sharedMBot;
+            let mTop = sharedMTop;
+            if (!mBot) {
+              ctx.save();
+              applyPlaneAtPivot(
+                ctx, pc.x, pc.y, drawX, drawY, angleRad,
+                slopeX_w, slopeY_w, pc.h, baseThickDx, baseThickDy,
+                group, scatterPose, flipPose, has3DXform, false
+              );
+              mBot = ctx.getTransform();
+              ctx.restore();
 
-            ctx.save();
-            applyPlaneAtPivot(
-              ctx, cxW, cyW, drawX, drawY, angleRad,
-              slopeX_w, slopeY_w, hBot, baseThickDx, baseThickDy,
-              group, scatterPose, flipPose, has3DXform, false
-            );
-            const mBot = ctx.getTransform();
-            ctx.restore();
-
-            ctx.save();
-            applyPlaneAtPivot(
-              ctx, cxW, cyW, drawX, drawY, angleRad,
-              slopeX_w, slopeY_w, hBot + topOffsetW, 0, 0,
-              group, scatterPose, flipPose, has3DXform, false
-            );
-            const mTop = ctx.getTransform();
-            ctx.restore();
+              ctx.save();
+              applyPlaneAtPivot(
+                ctx, pc.x, pc.y, drawX, drawY, angleRad,
+                slopeX_w, slopeY_w, pc.h + topOffsetW, 0, 0,
+                group, scatterPose, flipPose, has3DXform, false
+              );
+              mTop = ctx.getTransform();
+              ctx.restore();
+            }
 
             const windingSign = (mBot.a * mBot.d - mBot.b * mBot.c) >= 0 ? 1 : -1;
             const wallEdges = getPieceWallEdges(piece);
@@ -5741,52 +6465,62 @@
         );
       }
 
-      // 2. Clipped image fill pass (or contrasting matte cardboard back if face down)
+      // 2. Clipped image fill pass (uses pre-clipped sprite atlas when possible; falls back to vector clip on close zoom)
       for (let pi = 0; pi < visiblePieces.length; pi++) {
         const piece = visiblePieces[pi];
         const faceTiles = getPieceTiles(pi);
+        const fastSprite = (!visualFaceDown && !tiltShadeGrad && useSpriteAtlas) ? getPieceSprite(piece) : null;
         for (let ti = 0; ti < faceTiles.length; ti++) {
-        ctx.save();
-        setupPieceTopCtx(pi, faceTiles[ti]);
-        if (isExpanded) {
-          const xf = pieceTransforms[pi];
-          if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
-        }
-        ctx.clip(piece.path);
-
-        if (visualFaceDown) {
-          const bs = state.backingStyle;
-          ctx.fillStyle = (bs && (bs.pattern || bs.baseColor)) || '#7c90a0';
-          ctx.fillRect(piece.bbox.x - 2, piece.bbox.y - 2, piece.bbox.w + 4, piece.bbox.h + 4);
-          if (bs && bs.innerRim && detailedEdges) {
-            ctx.strokeStyle = bs.innerRim;
-            ctx.lineWidth = Math.max(1.5, 2.4 * invZoom);
-            ctx.stroke(piece.path);
+          const tile = faceTiles[ti];
+          if (fastSprite && !tile && !perPieceCenters && !isExpanded) {
+            ctx.drawImage(fastSprite.canvas, fastSprite.sx, fastSprite.sy, fastSprite.sw, fastSprite.sh, fastSprite.dx, fastSprite.dy, fastSprite.dw, fastSprite.dh);
+            continue;
           }
-        } else {
-          // Expand blit rect slightly by 1.5px to avoid subpixel edge gaps
-          const pad = 1.5;
-          const bx = Math.max(0, piece.bbox.x - pad);
-          const by = Math.max(0, piece.bbox.y - pad);
-          const br = Math.min(state.puzzle.boardW, piece.bbox.x + piece.bbox.w + pad);
-          const bb = Math.min(state.puzzle.boardH, piece.bbox.y + piece.bbox.h + pad);
-          const bw = br - bx;
-          const bh = bb - by;
-
-          if (bw > 0 && bh > 0) {
-            const sx = Math.max(0, bx * srcScale);
-            const sy = Math.max(0, by * srcScale);
-            const sw = Math.min(srcW - sx, bw * srcScale);
-            const sh = Math.min(srcH - sy, bh * srcScale);
-
-            ctx.drawImage(state.sourceCanvas, sx, sy, sw, sh, bx, by, bw, bh);
+          ctx.save();
+          setupPieceTopCtx(pi, tile);
+          if (isExpanded) {
+            const xf = pieceTransforms[pi];
+            if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
           }
-        }
-        if (tiltShadeGrad) {
-          ctx.fillStyle = tiltShadeGrad;
-          ctx.fillRect(piece.bbox.x - 2, piece.bbox.y - 2, piece.bbox.w + 4, piece.bbox.h + 4);
-        }
-        ctx.restore();
+
+          if (fastSprite) {
+            ctx.drawImage(fastSprite.canvas, fastSprite.sx, fastSprite.sy, fastSprite.sw, fastSprite.sh, fastSprite.dx, fastSprite.dy, fastSprite.dw, fastSprite.dh);
+          } else {
+            ctx.clip(piece.path);
+            if (visualFaceDown) {
+              const bs = state.backingStyle;
+              ctx.fillStyle = (bs && (bs.pattern || bs.baseColor)) || '#7c90a0';
+              ctx.fillRect(piece.bbox.x - 2, piece.bbox.y - 2, piece.bbox.w + 4, piece.bbox.h + 4);
+              if (bs && bs.innerRim && detailedEdges) {
+                ctx.strokeStyle = bs.innerRim;
+                ctx.lineWidth = Math.max(1.5, 2.4 * invZoom);
+                ctx.stroke(piece.path);
+              }
+            } else {
+              // Expand blit rect slightly by 1.5px to avoid subpixel edge gaps
+              const pad = 1.5;
+              const bx = Math.max(0, piece.bbox.x - pad);
+              const by = Math.max(0, piece.bbox.y - pad);
+              const br = Math.min(state.puzzle.boardW, piece.bbox.x + piece.bbox.w + pad);
+              const bb = Math.min(state.puzzle.boardH, piece.bbox.y + piece.bbox.h + pad);
+              const bw = br - bx;
+              const bh = bb - by;
+
+              if (bw > 0 && bh > 0) {
+                const sx = Math.max(0, bx * srcScale);
+                const sy = Math.max(0, by * srcScale);
+                const sw = Math.min(srcW - sx, bw * srcScale);
+                const sh = Math.min(srcH - sy, bh * srcScale);
+
+                ctx.drawImage(state.sourceCanvas, sx, sy, sw, sh, bx, by, bw, bh);
+              }
+            }
+            if (tiltShadeGrad) {
+              ctx.fillStyle = tiltShadeGrad;
+              ctx.fillRect(piece.bbox.x - 2, piece.bbox.y - 2, piece.bbox.w + 4, piece.bbox.h + 4);
+            }
+          }
+          ctx.restore();
         }
       }
 
@@ -5824,6 +6558,52 @@
             ctx.stroke(side.edgePath);
           }
           ctx.restore();
+        }
+      } else if (!perPieceCenters) {
+        if (group.pieces.length === 1) {
+          const pPath = group.pieces[0].path;
+          if (isDragged || (detailedEdges && totalGroupCount <= 400)) {
+            ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+            ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+            ctx.stroke(pPath);
+          }
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+          ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
+          ctx.stroke(pPath);
+          if (celGlowAlpha > 0) {
+            ctx.strokeStyle = `rgba(250, 204, 21, ${celGlowAlpha * 0.85})`;
+            ctx.lineWidth = Math.max(2.5, 4.0 * invZoom);
+            ctx.stroke(pPath);
+          }
+        } else {
+          const outlines = getGroupOutlinePaths(group, piecesById);
+          if (outlines) {
+            if (outlines.innerPath) {
+              if (showInternalSeams) {
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+                ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
+                ctx.stroke(outlines.innerPath);
+              }
+              if (celGlowAlpha > 0) {
+                ctx.strokeStyle = `rgba(110, 231, 183, ${celGlowAlpha * 0.65})`;
+                ctx.lineWidth = Math.max(1.8, 2.8 * invZoom);
+                ctx.stroke(outlines.innerPath);
+              }
+            }
+            if (detailedEdges || isDragged) {
+              ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+              ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+              ctx.stroke(outlines.outerPath);
+            }
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+            ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
+            ctx.stroke(outlines.outerPath);
+            if (celGlowAlpha > 0) {
+              ctx.strokeStyle = `rgba(250, 204, 21, ${celGlowAlpha * 0.85})`;
+              ctx.lineWidth = Math.max(2.5, 4.0 * invZoom);
+              ctx.stroke(outlines.outerPath);
+            }
+          }
         }
       } else {
         for (let pi = 0; pi < visiblePieces.length; pi++) {
@@ -5889,25 +6669,12 @@
         ctx.restore();
       }
 
-      if (!state.solved && (pieceScreenSize >= 14 || viewPitch > 0.03)) {
-        lowerRenderedList.push({
-          group,
-          pcx,
-          pcy,
-          drawX,
-          drawY,
-          H_center,
-          topOffsetW,
-          slopeX_w,
-          slopeY_w,
-          baseThickDx,
-          baseThickDy,
-          angleRad,
-          scatterPose,
-          flipPose,
-          has3DXform,
-          wb
-        });
+      if (!isExpanded && !isDragged && shadowCasters.length) {
+        drawReceiverShadowsOnGroup(
+          gi, group, wb, pcx, pcy, drawX, drawY, angleRad,
+          H_center, topOffsetW, slopeX_w, slopeY_w,
+          scatterPose, flipPose, has3DXform
+        );
       }
     }
 
