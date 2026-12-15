@@ -859,8 +859,9 @@
     const snapThreshold = Math.max(snapCfg.minPx, baseDist);
     const snapAngleTol = snapCfg.angleDeg;
 
-    // Find closest unmerged matching neighbor group
+    // Find best unmerged matching neighbor group (prefer largest group within snap threshold)
     let bestTarget = null;
+    let bestTargetSize = -1;
     let bestDist = Infinity;
 
     for (let i = 0; i < dragGroup.pieces.length; i++) {
@@ -876,19 +877,26 @@
         const posActual = localToWorld(dragGroup, piece.centerX, piece.centerY);
         const posExpected = localToWorld(neighborGroup, piece.centerX, piece.centerY);
         const dist = Math.hypot(posExpected.x - posActual.x, posExpected.y - posActual.y);
-        if (dist <= snapThreshold && dist < bestDist) {
-          bestDist = dist;
-          bestTarget = neighborGroup;
+        if (dist <= snapThreshold) {
+          const nSize = neighborGroup.pieces.length;
+          if (nSize > bestTargetSize || (nSize === bestTargetSize && dist < bestDist)) {
+            bestTargetSize = nSize;
+            bestDist = dist;
+            bestTarget = neighborGroup;
+          }
         }
       }
     }
 
     if (!bestTarget) return false;
 
-    // Snap dragged group into exact angle and position alignment with the matched target group
-    dragGroup.angleDeg = bestTarget.angleDeg;
-    dragGroup.x = bestTarget.x;
-    dragGroup.y = bestTarget.y;
+    // Keep the larger group anchored (rotate/align the smaller group to match the larger one)
+    let anchorGroup = dragGroup.pieces.length > bestTarget.pieces.length ? dragGroup : bestTarget;
+    const movingGroup = anchorGroup === dragGroup ? bestTarget : dragGroup;
+
+    movingGroup.angleDeg = anchorGroup.angleDeg;
+    movingGroup.x = anchorGroup.x;
+    movingGroup.y = anchorGroup.y;
 
     // Collect newly connected internal edges for snap flash feedback
     const flashSides = [];
@@ -916,26 +924,34 @@
       if (idx !== -1) state.groups.splice(idx, 1);
     };
 
-    absorbGroup(bestTarget, dragGroup);
+    absorbGroup(anchorGroup, movingGroup);
 
     // Chain-merge any other neighbor groups that also align within tolerance after snapping
     let expanded = true;
     while (expanded) {
       expanded = false;
-      for (let i = 0; i < bestTarget.pieces.length; i++) {
-        const piece = bestTarget.pieces[i];
+      for (let i = 0; i < anchorGroup.pieces.length; i++) {
+        const piece = anchorGroup.pieces[i];
         for (let s = 0; s < piece.sides.length; s++) {
           const nid = piece.sides[s].neighborId;
           if (nid < 0) continue;
           const otherGroup = piecesById[nid].group;
-          if (!otherGroup || otherGroup === bestTarget) continue;
-          if (angularDistanceDeg(otherGroup.angleDeg, bestTarget.angleDeg) > snapAngleTol) continue;
+          if (!otherGroup || otherGroup === anchorGroup) continue;
+          if (angularDistanceDeg(otherGroup.angleDeg, anchorGroup.angleDeg) > snapAngleTol) continue;
 
           const posActual = localToWorld(otherGroup, piece.centerX, piece.centerY);
-          const posExpected = localToWorld(bestTarget, piece.centerX, piece.centerY);
+          const posExpected = localToWorld(anchorGroup, piece.centerX, piece.centerY);
           const dist = Math.hypot(posExpected.x - posActual.x, posExpected.y - posActual.y);
           if (dist <= snapThreshold) {
-            absorbGroup(bestTarget, otherGroup);
+            if (otherGroup.pieces.length > anchorGroup.pieces.length) {
+              anchorGroup.angleDeg = otherGroup.angleDeg;
+              anchorGroup.x = otherGroup.x;
+              anchorGroup.y = otherGroup.y;
+              absorbGroup(otherGroup, anchorGroup);
+              anchorGroup = otherGroup;
+            } else {
+              absorbGroup(anchorGroup, otherGroup);
+            }
             expanded = true;
             break;
           }
@@ -944,11 +960,11 @@
       }
     }
 
-    bringGroupToFront(bestTarget);
+    bringGroupToFront(anchorGroup);
 
     if (flashSides.length) {
       state.snapFlashes.push({
-        group: bestTarget,
+        group: anchorGroup,
         sides: flashSides,
         startTime: performance.now(),
         duration: 420
