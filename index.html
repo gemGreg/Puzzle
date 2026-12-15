@@ -8,37 +8,37 @@
 </head>
 <body>
   <div id="app">
-    <header class="toolbar" role="toolbar" aria-label="Sterowanie grą">
+    <header class="toolbar" role="toolbar" aria-label="Sterowanie grą" data-i18n-aria="toolbarAria">
       <div class="toolbar-group">
         <input id="file-input" type="file" accept="image/*" hidden />
 
-        <button id="btn-new-game" class="btn btn-secondary" type="button" disabled title="Zakończ aktualną grę i wróć do ekranu startowego">
+        <button id="btn-new-game" class="btn btn-secondary" type="button" disabled title="Zakończ aktualną grę i wróć do ekranu startowego" data-i18n="newGameBtn" data-i18n-title="newGameTitle">
           Nowa gra
         </button>
       </div>
 
       <div class="toolbar-group toolbar-stats" id="stats-panel" hidden>
-        <span class="stat-pill" id="stat-pieces" title="Liczba połączonych części">Grupy: 0 / 0</span>
+        <span class="stat-pill" id="stat-pieces" title="Liczba połączonych części" data-i18n-title="statsGroupsTitle">Grupy: 0 / 0</span>
         <span class="stat-pill" id="stat-progress">0%</span>
         <span class="stat-pill" id="stat-timer">00:00</span>
       </div>
 
       <div class="toolbar-group">
-        <button id="btn-preview" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj podgląd oryginału">
+        <button id="btn-preview" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj podgląd oryginału" data-i18n="previewBtn" data-i18n-title="previewTitle">
           Podgląd
         </button>
-        <button id="btn-preview-grid" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj siatkę pocięcia puzzli na podglądzie">
+        <button id="btn-preview-grid" class="btn btn-ghost" type="button" disabled title="Pokaż lub ukryj siatkę pocięcia puzzli na podglądzie" data-i18n="gridBtn" data-i18n-title="gridTitle">
           Siatka
         </button>
-        <button id="btn-center" class="btn btn-ghost" type="button" disabled title="Wyśrodkuj widok na puzzlach">
+        <button id="btn-center" class="btn btn-ghost" type="button" disabled title="Wyśrodkuj widok na puzzlach" data-i18n="centerBtn" data-i18n-title="centerTitle">
           Wyśrodkuj
         </button>
-        <div class="zoom-controls" title="Przybliżenie">
-          <button id="btn-zoom-out" class="btn btn-icon" type="button" disabled aria-label="Oddal">−</button>
+        <div class="zoom-controls" title="Przybliżenie" data-i18n-title="zoomTitle">
+          <button id="btn-zoom-out" class="btn btn-icon" type="button" disabled aria-label="Oddal" data-i18n-aria="zoomOutAria">−</button>
           <span id="zoom-label" class="zoom-label">100%</span>
-          <button id="btn-zoom-in" class="btn btn-icon" type="button" disabled aria-label="Przybliż">+</button>
+          <button id="btn-zoom-in" class="btn btn-icon" type="button" disabled aria-label="Przybliż" data-i18n-aria="zoomInAria">+</button>
         </div>
-        <button id="btn-options" class="btn btn-icon" type="button" title="Opcje" aria-label="Opcje">
+        <button id="btn-options" class="btn btn-icon" type="button" title="Opcje" aria-label="Opcje" data-i18n-title="optionsTitle" data-i18n-aria="optionsTitle">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
@@ -59,8 +59,8 @@
         <h1>Puzzle</h1>
         <div class="welcome-options">
           <label class="select-label select-label-card" for="piece-count">
-            <span>Liczba puzzli:</span>
-            <select id="piece-count" title="Liczba elementów">
+            <span data-i18n="pieceCountLabel">Liczba puzzli:</span>
+            <select id="piece-count" title="Liczba elementów" data-i18n-title="pieceCountTitle">
               <option value="12">~12</option>
               <option value="24">~24</option>
               <option value="48">~48</option>
@@ -74,25 +74,25 @@
               <option value="1000">~1000</option>
               <option value="1250">~1250</option>
               <option value="1500">~1500</option>
-              <option value="custom">Własna...</option>
+              <option value="custom" data-i18n="customOption">Własna...</option>
             </select>
-            <input id="custom-piece-count" class="custom-count-input" type="number" min="4" max="1500" step="1" value="80" title="Wpisz liczbę puzzli (4–1500)" hidden />
+            <input id="custom-piece-count" class="custom-count-input" type="number" min="4" max="1500" step="1" value="80" title="Wpisz liczbę puzzli (4–1500)" data-i18n-title="customCountTitle" hidden />
           </label>
           <label class="checkbox-label checkbox-label-card">
             <input id="welcome-toggle-rotation" type="checkbox" checked />
-            <span>Losowo obracaj puzzle</span>
+            <span data-i18n="rotatePiecesLabel">Losowo obracaj puzzle</span>
           </label>
         </div>
         <div id="setup-grid-info" class="setup-grid-info" hidden></div>
         <div class="welcome-actions">
-          <button id="btn-start-game" class="btn btn-success btn-lg" type="button" hidden>Rozpocznij grę</button>
-          <button id="btn-welcome-choose" class="btn btn-primary btn-lg" type="button">Wybierz obraz...</button>
-          <button id="btn-sample-image" class="btn btn-secondary btn-lg" type="button">Użyj obrazu testowego</button>
-          <button id="btn-cancel-setup" class="btn btn-ghost btn-lg" type="button" hidden>Wróć do gry</button>
+          <button id="btn-start-game" class="btn btn-success btn-lg" type="button" data-i18n="startGameBtn" hidden>Rozpocznij grę</button>
+          <button id="btn-welcome-choose" class="btn btn-primary btn-lg" type="button" data-i18n="chooseImageBtn">Wybierz obraz...</button>
+          <button id="btn-sample-image" class="btn btn-secondary btn-lg" type="button" data-i18n="sampleImageBtn">Użyj obrazu testowego</button>
+          <button id="btn-cancel-setup" class="btn btn-ghost btn-lg" type="button" data-i18n="cancelSetupBtn" hidden>Wróć do gry</button>
         </div>
         <ul class="welcome-hints">
           <li>
-            <span class="hint-icon" title="Lewy przycisk myszy" aria-label="Lewy przycisk myszy">
+            <span class="hint-icon" title="Lewy przycisk myszy" aria-label="Lewy przycisk myszy" data-i18n-title="lmbTitle" data-i18n-aria="lmbTitle">
               <svg width="24" height="29" viewBox="0 0 28 34" fill="none" aria-hidden="true">
                 <path d="M14 2C8.5 2 5 5.8 5 11.5V22.5C5 28 8.8 32 14 32C19.2 32 23 28 23 22.5V11.5C23 5.8 19.5 2 14 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
                 <path d="M14 2.4C8.9 2.5 5.4 6.1 5.4 11.5V14H14V2.4Z" fill="#4f7cff"/>
@@ -100,10 +100,10 @@
                 <rect x="12.1" y="5.2" width="3.8" height="6.8" rx="1.9" fill="#182032" stroke="rgba(226,232,240,0.6)" stroke-width="1.1"/>
               </svg>
             </span>
-            <span class="hint-text">Przenoszenie puzzli i całych połączonych grup</span>
+            <span class="hint-text" data-i18n="lmbDesc">Przenoszenie puzzli i całych połączonych grup</span>
           </li>
           <li>
-            <span class="hint-icon" title="Prawy przycisk myszy" aria-label="Prawy przycisk myszy">
+            <span class="hint-icon" title="Prawy przycisk myszy" aria-label="Prawy przycisk myszy" data-i18n-title="rmbTitle" data-i18n-aria="rmbTitle">
               <svg width="24" height="29" viewBox="0 0 28 34" fill="none" aria-hidden="true">
                 <path d="M14 2C8.5 2 5 5.8 5 11.5V22.5C5 28 8.8 32 14 32C19.2 32 23 28 23 22.5V11.5C23 5.8 19.5 2 14 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
                 <path d="M14 2.4C19.1 2.5 22.6 6.1 22.6 11.5V14H14V2.4Z" fill="#4f7cff"/>
@@ -111,10 +111,10 @@
                 <rect x="12.1" y="5.2" width="3.8" height="6.8" rx="1.9" fill="#182032" stroke="rgba(226,232,240,0.6)" stroke-width="1.1"/>
               </svg>
             </span>
-            <span class="hint-text">Przesuwanie ekranu planszy</span>
+            <span class="hint-text" data-i18n="rmbDesc">Przesuwanie ekranu planszy</span>
           </li>
           <li>
-            <span class="hint-icon" title="Środkowy przycisk myszy (przytrzymanie)" aria-label="Środkowy przycisk myszy">
+            <span class="hint-icon" title="Środkowy przycisk myszy (przytrzymanie)" aria-label="Środkowy przycisk myszy" data-i18n-title="mmbTitle" data-i18n-aria="mmbAria">
               <svg width="24" height="29" viewBox="0 0 28 34" fill="none" aria-hidden="true">
                 <path d="M14 2C8.5 2 5 5.8 5 11.5V22.5C5 28 8.8 32 14 32C19.2 32 23 28 23 22.5V11.5C23 5.8 19.5 2 14 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
                 <path d="M5.4 14H22.6M14 2.4V14" stroke="rgba(226,232,240,0.45)" stroke-width="1.3"/>
@@ -122,10 +122,10 @@
                 <rect x="12" y="5.2" width="4" height="7" rx="2" fill="#4f7cff" stroke="#dbeafe" stroke-width="1.2"/>
               </svg>
             </span>
-            <span class="hint-text"><strong>Przytrzymanie i ruch:</strong> rozsuwanie puzzli na boki</span>
+            <span class="hint-text"><strong data-i18n="mmbStrong">Przytrzymanie i ruch:</strong> <span data-i18n="mmbDesc">rozsuwanie puzzli na boki</span></span>
           </li>
           <li>
-            <span class="hint-icon" title="Kółko myszy" aria-label="Kółko myszy">
+            <span class="hint-icon" title="Kółko myszy" aria-label="Kółko myszy" data-i18n-title="wheelAria" data-i18n-aria="wheelAria">
               <svg width="28" height="29" viewBox="0 0 32 34" fill="none" aria-hidden="true">
                 <path d="M13 2C7.5 2 4 5.8 4 11.5V22.5C4 28 7.8 32 13 32C18.2 32 22 28 22 22.5V11.5C22 5.8 18.5 2 13 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
                 <path d="M4.4 14H21.6M13 2.4V14" stroke="rgba(226,232,240,0.35)" stroke-width="1.2"/>
@@ -133,18 +133,18 @@
                 <path d="M25.5 7.5L27.5 5.2L29.5 7.5M25.5 11.2L27.5 13.5L29.5 11.2" stroke="#93c5fd" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </span>
-            <span class="hint-text"><strong>Nad puzzlem:</strong> obracanie elementu (CW / CCW)</span>
+            <span class="hint-text"><strong data-i18n="wheelPieceStrong">Nad puzzlem:</strong> <span data-i18n="wheelPieceDesc">obracanie elementu (CW / CCW)</span></span>
           </li>
           <li>
-            <span class="hint-icon" title="Łączenie puzzli" aria-label="Łączenie puzzli">
+            <span class="hint-icon" title="Łączenie puzzli" aria-label="Łączenie puzzli" data-i18n-title="snapIconTitle" data-i18n-aria="snapIconTitle">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M10 6H6a2 2 0 0 0-2 2v4a2 2 0 0 1 2 2 2 2 0 0 1-2 2v2a2 2 0 0 0 2 2h4v-2a2 2 0 1 1 4 0v2h4a2 2 0 0 0 2-2v-4h-2a2 2 0 1 1 0-4h2V8a2 2 0 0 0-2-2h-4a2 2 0 1 0-4 0Z" fill="rgba(52,211,153,0.18)" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
               </svg>
             </span>
-            <span class="hint-text"><strong>Zbliżenie i puszczenie:</strong> pasujące elementy łączą się na stałe</span>
+            <span class="hint-text"><strong data-i18n="snapStrong">Zbliżenie i puszczenie:</strong> <span data-i18n="snapDesc">pasujące elementy łączą się na stałe</span></span>
           </li>
           <li>
-            <span class="hint-icon" title="Kółko myszy" aria-label="Kółko myszy">
+            <span class="hint-icon" title="Kółko myszy" aria-label="Kółko myszy" data-i18n-title="wheelAria" data-i18n-aria="wheelAria">
               <svg width="28" height="29" viewBox="0 0 32 34" fill="none" aria-hidden="true">
                 <path d="M13 2C7.5 2 4 5.8 4 11.5V22.5C4 28 7.8 32 13 32C18.2 32 22 28 22 22.5V11.5C22 5.8 18.5 2 13 2Z" fill="rgba(148,163,184,0.12)" stroke="rgba(226,232,240,0.45)" stroke-width="1.5"/>
                 <path d="M4.4 14H21.6M13 2.4V14" stroke="rgba(226,232,240,0.35)" stroke-width="1.2"/>
@@ -152,35 +152,35 @@
                 <path d="M25.5 7.5L27.5 5.2L29.5 7.5M25.5 11.2L27.5 13.5L29.5 11.2" stroke="#93c5fd" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </span>
-            <span class="hint-text"><strong>Na tle:</strong> przybliżanie i oddalanie widoku</span>
+            <span class="hint-text"><strong data-i18n="wheelBgStrong">Na tle:</strong> <span data-i18n="wheelBgDesc">przybliżanie i oddalanie widoku</span></span>
           </li>
         </ul>
       </div>
 
       <aside id="preview-box" class="preview-box" hidden>
         <div class="preview-header">
-          <span>Podgląd obrazu</span>
-          <button id="btn-close-preview" class="btn-close-small" type="button" aria-label="Zamknij podgląd">×</button>
+          <span data-i18n="previewHeader">Podgląd obrazu</span>
+          <button id="btn-close-preview" class="btn-close-small" type="button" aria-label="Zamknij podgląd" data-i18n-aria="previewCloseAria">×</button>
         </div>
         <div id="preview-body" class="preview-body">
           <div id="preview-stage" class="preview-stage">
-            <img id="preview-img" alt="Podgląd układanego obrazu" draggable="false" />
+            <img id="preview-img" alt="Podgląd układanego obrazu" data-i18n-alt="previewImgAlt" draggable="false" />
             <canvas id="preview-grid-canvas" class="preview-grid-canvas" hidden></canvas>
           </div>
         </div>
-        <div class="preview-resize-handle preview-resize-left" data-resize="left" title="Przeciągnij, aby zmienić rozmiar"></div>
-        <div class="preview-resize-handle preview-resize-bottom" data-resize="bottom" title="Przeciągnij, aby zmienić rozmiar"></div>
-        <div class="preview-resize-handle preview-resize-corner" data-resize="corner" title="Przeciągnij, aby zmienić rozmiar"></div>
+        <div class="preview-resize-handle preview-resize-left" data-resize="left" title="Przeciągnij, aby zmienić rozmiar" data-i18n-title="resizeTitle"></div>
+        <div class="preview-resize-handle preview-resize-bottom" data-resize="bottom" title="Przeciągnij, aby zmienić rozmiar" data-i18n-title="resizeTitle"></div>
+        <div class="preview-resize-handle preview-resize-corner" data-resize="corner" title="Przeciągnij, aby zmienić rozmiar" data-i18n-title="resizeTitle"></div>
       </aside>
 
       <div id="win-banner" class="win-banner" hidden>
         <div class="win-content">
-          <span class="win-badge">Gratulacje!</span>
-          <h2>Układanka ukończona!</h2>
-          <p id="win-details">Wszystkie elementy zostały połączone.</p>
+          <span class="win-badge" data-i18n="winBadge">Gratulacje!</span>
+          <h2 data-i18n="winHeading">Układanka ukończona!</h2>
+          <p id="win-details" data-i18n="winDefaultDetails">Wszystkie elementy zostały połączone.</p>
           <div class="win-actions">
-            <button id="btn-win-again" class="btn btn-primary" type="button">Zagraj ponownie</button>
-            <button id="btn-win-dismiss" class="btn btn-ghost" type="button">Zobacz puzzle</button>
+            <button id="btn-win-again" class="btn btn-primary" type="button" data-i18n="winAgainBtn">Zagraj ponownie</button>
+            <button id="btn-win-dismiss" class="btn btn-ghost" type="button" data-i18n="winViewBtn">Zobacz puzzle</button>
           </div>
         </div>
       </div>
@@ -190,7 +190,7 @@
           <h2 id="confirm-title">Zakończyć aktualną grę?</h2>
           <p id="confirm-message">Czy na pewno chcesz zakończyć aktualną grę?</p>
           <div class="modal-actions">
-            <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">Anuluj</button>
+            <button id="btn-confirm-cancel" class="btn btn-secondary" type="button" data-i18n="confirmCancelBtn">Anuluj</button>
             <button id="btn-confirm-new-game" class="btn btn-danger" type="button">Tak, zakończ</button>
           </div>
         </div>
@@ -199,84 +199,93 @@
       <div id="options-modal" class="modal-backdrop" hidden>
         <div class="modal-card modal-card-options" role="dialog" aria-modal="true" aria-labelledby="options-title">
           <div class="modal-header">
-            <h2 id="options-title">Opcje</h2>
-            <button id="btn-options-close" class="btn-close-small" type="button" aria-label="Zamknij opcje">×</button>
+            <h2 id="options-title" data-i18n="optionsModalTitle">Opcje</h2>
+            <button id="btn-options-close" class="btn-close-small" type="button" aria-label="Zamknij opcje" data-i18n-aria="optionsCloseAria">×</button>
           </div>
           <div class="options-list">
+            <label class="option-select-row" for="opt-language">
+              <span data-i18n="optLanguageLabel">Język:</span>
+              <select id="opt-language" class="option-select">
+                <option value="pl">Polski</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+
             <div class="option-group">
               <label class="checkbox-label option-checkbox" for="opt-lock-large-upright">
                 <input id="opt-lock-large-upright" type="checkbox" checked />
-                <span>Nie obracaj dużych ułożonych elementów</span>
+                <span data-i18n="optLockLargeLabel">Nie obracaj dużych ułożonych elementów</span>
               </label>
               <label class="option-subrow" id="opt-large-lock-row" for="opt-large-lock-min">
-                <span>Od ilu elementów blokować obrót:</span>
+                <span data-i18n="optLargeMinLabel">Od ilu elementów blokować obrót:</span>
                 <input id="opt-large-lock-min" class="custom-count-input" type="number" min="2" max="1500" step="1" value="5" />
               </label>
             </div>
 
             <label class="checkbox-label option-checkbox" for="opt-wheel-zoom">
               <input id="opt-wheel-zoom" type="checkbox" checked />
-              <span>Przybliżanie i oddalanie ekranu kółkiem myszy</span>
+              <span data-i18n="optWheelZoomLabel">Przybliżanie i oddalanie ekranu kółkiem myszy</span>
             </label>
 
-            <label class="range-label option-range" for="rotation-speed" title="Czułość obracania puzzli kółkiem myszy">
-              <span>Czułość obracania puzzli:</span>
+            <label class="range-label option-range" for="rotation-speed" title="Czułość obracania puzzli kółkiem myszy" data-i18n-title="optRotationSpeedTitle">
+              <span data-i18n="optRotationSpeedLabel">Czułość obracania puzzli:</span>
               <span class="option-range-controls">
                 <input id="rotation-speed" type="range" min="5" max="40" step="5" value="20" />
                 <span id="rotation-speed-label" class="range-value">1×</span>
               </span>
             </label>
 
-            <label class="range-label option-range" for="opt-wheel-cooldown" title="Opóźnienie blokujące przypadkowy obrót grupy po złączeniu lub zoom po zjechaniu z puzzla">
-              <span>Pauza po złączeniu / obrocie:</span>
+            <label class="range-label option-range" for="opt-wheel-cooldown" title="Opóźnienie blokujące przypadkowy obrót grupy po złączeniu lub zoom po zjechaniu z puzzla" data-i18n-title="optCooldownTitle">
+              <span data-i18n="optCooldownLabel">Pauza po złączeniu / obrocie:</span>
               <span class="option-range-controls">
                 <input id="opt-wheel-cooldown" type="range" min="0" max="1500" step="250" value="1000" />
                 <span id="opt-wheel-cooldown-label" class="range-value">1 s</span>
               </span>
             </label>
 
-            <label class="option-select-row" for="opt-snap-mode" title="Dopuszczalna różnica kąta i odległości przy łączeniu puzzli">
-              <span>Tolerancja łączenia puzzli:</span>
+            <label class="option-select-row" for="opt-snap-mode" title="Dopuszczalna różnica kąta i odległości przy łączeniu puzzli" data-i18n-title="optSnapModeTitle">
+              <span data-i18n="optSnapModeLabel">Tolerancja łączenia puzzli:</span>
               <select id="opt-snap-mode" class="option-select">
-                <option value="strict">Ścisła (5°)</option>
-                <option value="standard" selected>Standardowa (15°)</option>
-                <option value="easy">Łatwa (25°)</option>
+                <option value="strict" data-i18n="snapStrict">Ścisła (5°)</option>
+                <option value="standard" data-i18n="snapStandard" selected>Standardowa (15°)</option>
+                <option value="easy" data-i18n="snapEasy">Łatwa (25°)</option>
               </select>
             </label>
 
-            <div class="option-theme-row" role="group" aria-label="Tło planszy">
-              <span>Tło planszy:</span>
+            <div class="option-theme-row" role="group" aria-label="Tło planszy" data-i18n-aria="optBoardThemeAria">
+              <span data-i18n="optBoardThemeLabel">Tło planszy:</span>
               <div id="opt-board-theme" class="theme-swatches">
-                <button class="theme-swatch" type="button" data-theme="navy" title="Ciemny granat" aria-label="Ciemny granat" aria-pressed="false"></button>
-                <button class="theme-swatch" type="button" data-theme="slate" title="Grafitowy szary" aria-label="Grafitowy szary" aria-pressed="false"></button>
-                <button class="theme-swatch" type="button" data-theme="felt" title="Zielone sukno" aria-label="Zielone sukno" aria-pressed="false"></button>
-                <button class="theme-swatch" type="button" data-theme="wood-light" title="Jasne drewno" aria-label="Jasne drewno" aria-pressed="false"></button>
-                <button class="theme-swatch active" type="button" data-theme="wood-dark" title="Ciemne drewno (domyślny)" aria-label="Ciemne drewno" aria-pressed="true"></button>
-                <button class="theme-swatch" type="button" data-theme="light" title="Jasny stół" aria-label="Jasny stół" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="navy" title="Ciemny granat" aria-label="Ciemny granat" data-i18n-title="themeNavy" data-i18n-aria="themeNavy" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="slate" title="Grafitowy szary" aria-label="Grafitowy szary" data-i18n-title="themeSlate" data-i18n-aria="themeSlate" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="felt" title="Zielone sukno" aria-label="Zielone sukno" data-i18n-title="themeFelt" data-i18n-aria="themeFelt" aria-pressed="false"></button>
+                <button class="theme-swatch" type="button" data-theme="wood-light" title="Jasne drewno" aria-label="Jasne drewno" data-i18n-title="themeWoodLight" data-i18n-aria="themeWoodLight" aria-pressed="false"></button>
+                <button class="theme-swatch active" type="button" data-theme="wood-dark" title="Ciemne drewno (domyślny)" aria-label="Ciemne drewno" data-i18n-title="themeWoodDarkDefault" data-i18n-aria="themeWoodDarkDefault" aria-pressed="true"></button>
+                <button class="theme-swatch" type="button" data-theme="light" title="Jasny stół" aria-label="Jasny stół" data-i18n-title="themeLight" data-i18n-aria="themeLight" aria-pressed="false"></button>
               </div>
             </div>
           </div>
           <div class="modal-actions modal-actions-spread">
-            <button id="btn-options-reset" class="btn btn-ghost" type="button">Przywróć domyślne</button>
-            <button id="btn-options-done" class="btn btn-primary" type="button">Gotowe</button>
+            <button id="btn-options-reset" class="btn btn-ghost" type="button" data-i18n="optResetBtn">Przywróć domyślne</button>
+            <button id="btn-options-done" class="btn btn-primary" type="button" data-i18n="optDoneBtn">Gotowe</button>
           </div>
         </div>
       </div>
 
       <div id="drop-overlay" class="drop-overlay" hidden>
-        <div class="drop-message">Upuść obraz, aby ułożyć z niego puzzle</div>
+        <div class="drop-message" data-i18n="dropMessage">Upuść obraz, aby ułożyć z niego puzzle</div>
       </div>
 
       <div class="controls-hint" id="controls-hint">
-        <span><b>LPM</b> przeciągnij puzzle</span>
+        <span><b data-i18n="hintLmbKey">LPM</b> <span data-i18n="hintLmbAction">przeciągnij puzzle</span></span>
         <span class="dot">•</span>
-        <span><b>PPM</b> przesuwaj planszę</span>
+        <span><b data-i18n="hintRmbKey">PPM</b> <span data-i18n="hintRmbAction">przesuwaj planszę</span></span>
         <span class="dot">•</span>
-        <span><b>Kółko</b> <span id="hint-wheel-text">obróć puzzel / przybliż</span></span>
+        <span><b data-i18n="hintWheelKey">Kółko</b> <span id="hint-wheel-text">obróć puzzel / przybliż</span></span>
       </div>
     </main>
   </div>
 
+  <script defer src="js/i18n.js"></script>
   <script defer src="js/storage.js"></script>
   <script defer src="js/geometry.js"></script>
   <script defer src="js/game.js"></script>

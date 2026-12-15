@@ -3,6 +3,7 @@
 
   const PuzzleGeometry = global.PuzzleGeometry;
   const PuzzleStorage = global.PuzzleStorage;
+  const PuzzleI18n = global.PuzzleI18n;
 
   // DOM Elements
   const canvas = document.getElementById('puzzle-canvas');
@@ -56,6 +57,7 @@
   const btnOptionsClose = document.getElementById('btn-options-close');
   const btnOptionsDone = document.getElementById('btn-options-done');
   const btnOptionsReset = document.getElementById('btn-options-reset');
+  const optLanguage = document.getElementById('opt-language');
   const optLockLargeUpright = document.getElementById('opt-lock-large-upright');
   const optLargeLockRow = document.getElementById('opt-large-lock-row');
   const optLargeLockMin = document.getElementById('opt-large-lock-min');
@@ -95,6 +97,15 @@
   const WHEEL_COOLDOWN_STORAGE_KEY = 'puzzle_wheel_cooldown_ms';
   const SNAP_MODE_STORAGE_KEY = 'puzzle_snap_mode';
   const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme_v2';
+  const LANGUAGE_STORAGE_KEY = 'puzzle_language';
+
+  function tr(key, vars) {
+    const lang = state ? state.language : 'pl';
+    if (PuzzleI18n && typeof PuzzleI18n.t === 'function') {
+      return PuzzleI18n.t(lang, key, vars);
+    }
+    return key;
+  }
 
   // Game State
   const state = {
@@ -105,6 +116,9 @@
     puzzle: null,            // Output from PuzzleGeometry.generatePuzzle
     serializedPuzzle: null,  // Cached JSON-safe puzzle geometry for fast saving
     rotationEnabled: true,
+    language: (PuzzleI18n && typeof PuzzleI18n.detectSystemLanguage === 'function')
+      ? PuzzleI18n.detectSystemLanguage()
+      : 'en',
     rotationSpeedDeg: DEFAULT_ROTATION_SPEED_DEG,
     lockLargeUpright: true,
     largeLockMinPieces: DEFAULT_LARGE_LOCK_MIN_PIECES,
@@ -363,7 +377,11 @@
     pending.imageScale = targetSrcScale;
     pending.puzzle = puzzle;
 
-    setupGridInfo.textContent = `Podgląd siatki: ${puzzle.cols} × ${puzzle.rows} (${puzzle.pieces.length} puzzli)`;
+    setupGridInfo.textContent = tr('gridPreviewFmt', {
+      cols: puzzle.cols,
+      rows: puzzle.rows,
+      count: puzzle.pieces.length
+    });
     setupGridInfo.hidden = false;
     drawPreviewGrid();
   }
@@ -381,7 +399,7 @@
     welcomeOverlay.hidden = false;
     welcomeOverlay.classList.add('setup-with-preview');
     btnStartGame.hidden = false;
-    btnWelcomeChoose.textContent = 'Zmień obraz...';
+    btnWelcomeChoose.textContent = tr('changeImageBtn');
     btnWelcomeChoose.classList.remove('btn-primary');
     btnWelcomeChoose.classList.add('btn-secondary');
     btnCancelSetup.hidden = !state.puzzle;
@@ -418,7 +436,7 @@
     btnStartGame.hidden = true;
     btnCancelSetup.hidden = true;
     setupGridInfo.hidden = true;
-    btnWelcomeChoose.textContent = 'Wybierz obraz...';
+    btnWelcomeChoose.textContent = tr('chooseImageBtn');
     btnWelcomeChoose.classList.remove('btn-secondary');
     btnWelcomeChoose.classList.add('btn-primary');
 
@@ -471,7 +489,7 @@
     btnStartGame.hidden = true;
     btnCancelSetup.hidden = true;
     setupGridInfo.hidden = true;
-    btnWelcomeChoose.textContent = 'Wybierz obraz...';
+    btnWelcomeChoose.textContent = tr('chooseImageBtn');
     btnWelcomeChoose.classList.remove('btn-secondary');
     btnWelcomeChoose.classList.add('btn-primary');
 
@@ -1005,7 +1023,7 @@
       ? Math.round((connectionsMade / totalConnectionsNeeded) * 100)
       : 100;
 
-    statPieces.textContent = `Grupy: ${groupCount} / ${totalPieces}`;
+    statPieces.textContent = tr('statsGroupsFmt', { groups: groupCount, total: totalPieces });
     statProgress.textContent = `${pct}%`;
   }
 
@@ -1820,13 +1838,13 @@
 
   function updateWheelHintText() {
     if (state.rotationEnabled && state.wheelZoomEnabled) {
-      hintWheelText.textContent = 'obróć puzzel / przybliż';
+      hintWheelText.textContent = tr('hintWheelBoth');
     } else if (state.rotationEnabled) {
-      hintWheelText.textContent = 'obróć puzzel';
+      hintWheelText.textContent = tr('hintWheelRotateOnly');
     } else if (state.wheelZoomEnabled) {
-      hintWheelText.textContent = 'przybliżenie';
+      hintWheelText.textContent = tr('hintWheelZoomOnly');
     } else {
-      hintWheelText.textContent = 'wyłączone';
+      hintWheelText.textContent = tr('hintWheelDisabled');
     }
   }
 
@@ -1886,7 +1904,49 @@
     }
   }
 
+  function refreshDynamicI18nTexts() {
+    updateStats();
+    updateWheelHintText();
+    if (state.pendingSetup && state.pendingSetup.puzzle) {
+      const p = state.pendingSetup.puzzle;
+      setupGridInfo.textContent = tr('gridPreviewFmt', {
+        cols: p.cols,
+        rows: p.rows,
+        count: p.pieces.length
+      });
+      btnWelcomeChoose.textContent = tr('changeImageBtn');
+    } else {
+      btnWelcomeChoose.textContent = tr('chooseImageBtn');
+    }
+  }
+
+  function applyLanguage(lang, persist = true) {
+    const normalized = (PuzzleI18n && typeof PuzzleI18n.normalizeLanguage === 'function')
+      ? PuzzleI18n.normalizeLanguage(lang)
+      : 'en';
+    state.language = normalized;
+    if (optLanguage) {
+      optLanguage.value = normalized;
+    }
+    if (PuzzleI18n && typeof PuzzleI18n.applyDom === 'function') {
+      PuzzleI18n.applyDom(normalized);
+    }
+    refreshDynamicI18nTexts();
+    if (persist) {
+      try {
+        localStorage.setItem(LANGUAGE_STORAGE_KEY, normalized);
+      } catch (_) {}
+    }
+  }
+
   function resetAllOptionsToDefaults() {
+    try {
+      localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+    } catch (_) {}
+    const detectedLang = (PuzzleI18n && typeof PuzzleI18n.detectSystemLanguage === 'function')
+      ? PuzzleI18n.detectSystemLanguage()
+      : 'en';
+    applyLanguage(detectedLang, false);
     applyLockLargeUpright(true, true);
     applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, true, true);
     applyWheelZoomEnabled(true, true);
@@ -1898,7 +1958,12 @@
 
   function loadStoredOptions() {
     loadStoredRotationSpeed();
+    const detectedLang = (PuzzleI18n && typeof PuzzleI18n.detectSystemLanguage === 'function')
+      ? PuzzleI18n.detectSystemLanguage()
+      : 'en';
     try {
+      const langRaw = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+      applyLanguage(langRaw === null ? detectedLang : langRaw, false);
       const lockRaw = localStorage.getItem(LARGE_LOCK_ENABLED_STORAGE_KEY);
       applyLockLargeUpright(lockRaw === null ? true : lockRaw === '1', false);
       const minRaw = localStorage.getItem(LARGE_LOCK_MIN_STORAGE_KEY);
@@ -1912,6 +1977,7 @@
       const themeRaw = localStorage.getItem(BOARD_THEME_STORAGE_KEY);
       applyBoardTheme(themeRaw === null ? DEFAULT_BOARD_THEME : themeRaw, false);
     } catch (_) {
+      applyLanguage(detectedLang, false);
       applyLockLargeUpright(true, false);
       applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, false, true);
       applyWheelZoomEnabled(true, false);
@@ -1968,6 +2034,12 @@
     applySnapMode(optSnapMode.value, true);
   });
 
+  if (optLanguage) {
+    optLanguage.addEventListener('change', (e) => {
+      applyLanguage(e.target.value, true);
+    });
+  }
+
   optBoardTheme.addEventListener('click', (e) => {
     const btn = e.target.closest('.theme-swatch');
     if (!btn || !btn.dataset.theme) return;
@@ -1976,9 +2048,9 @@
 
   btnOptionsReset.addEventListener('click', () => {
     openConfirmModal({
-      title: 'Przywrócić domyślne opcje?',
-      message: 'Czy na pewno chcesz przywrócić wszystkie opcje do wartości domyślnych?',
-      confirmLabel: 'Tak, przywróć',
+      title: tr('confirmResetTitle'),
+      message: tr('confirmResetMessage'),
+      confirmLabel: tr('confirmResetBtn'),
       onConfirm: resetAllOptionsToDefaults
     });
   });
@@ -2020,7 +2092,7 @@
     btnStartGame.hidden = true;
     btnCancelSetup.hidden = true;
     setupGridInfo.hidden = true;
-    btnWelcomeChoose.textContent = 'Wybierz obraz...';
+    btnWelcomeChoose.textContent = tr('chooseImageBtn');
     btnWelcomeChoose.classList.remove('btn-secondary');
     btnWelcomeChoose.classList.add('btn-primary');
 
@@ -2064,9 +2136,9 @@
       return;
     }
     openConfirmModal({
-      title: 'Zakończyć aktualną grę?',
-      message: 'Czy na pewno chcesz zakończyć aktualną grę?',
-      confirmLabel: 'Tak, zakończ',
+      title: tr('confirmNewGameTitle'),
+      message: tr('confirmNewGameMessage'),
+      confirmLabel: tr('confirmNewGameBtn'),
       onConfirm: resetToWelcomeScreen
     });
   });
