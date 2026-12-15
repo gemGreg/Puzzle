@@ -168,6 +168,8 @@
     middleBrushWorld: null,  // { x, y } world cursor position while MMB is held during gameplay
     middleBrushLastTime: 0,
     lastPieceRotateWheelAt: -Infinity,
+    wheelRotateGroup: null,
+    wheelRotateTimer: null,
     lastSnapMergeAt: -Infinity,
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
     scatterAnims: [],        // Active rigid-body pickup/tilt physics bodies
@@ -3635,6 +3637,7 @@
     state.dragHeightLastTime = 0;
     state.dragWorldVel = { x: 0, y: 0 };
     state.dragGroup = null;
+    clearWheelRotateFocus();
     state.stackDirty = true;
     if (state.solved) {
       if (wasClick && state.winCelebration === null) {
@@ -3867,6 +3870,14 @@
     }
   });
 
+  function clearWheelRotateFocus() {
+    if (state.wheelRotateTimer) {
+      clearTimeout(state.wheelRotateTimer);
+      state.wheelRotateTimer = null;
+    }
+    state.wheelRotateGroup = null;
+  }
+
   canvas.addEventListener('wheel', (e) => {
     if (!state.puzzle || e.deltaY === 0) return;
     e.preventDefault();
@@ -3884,13 +3895,27 @@
         const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
         state.lastPieceRotateWheelAt = now;
         rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
-        if (state.physics3DEnabled) {
-          state.stackDirty = true;
-        }
         if (state.snapOnRotate && !state.dragGroup && trySnapAndMerge(targetGroup)) {
+          clearWheelRotateFocus();
           state.lastSnapMergeAt = now;
           saveGameNow();
         } else {
+          if (!state.dragGroup) {
+            if (state.wheelRotateGroup !== targetGroup) {
+              dragBgValid = false;
+            }
+            state.wheelRotateGroup = targetGroup;
+            if (state.wheelRotateTimer) clearTimeout(state.wheelRotateTimer);
+            state.wheelRotateTimer = setTimeout(() => {
+              state.wheelRotateTimer = null;
+              state.wheelRotateGroup = null;
+              dragBgValid = false;
+              if (state.physics3DEnabled && state.puzzle && !state.solved) {
+                state.stackDirty = true;
+              }
+              state.needsRender = true;
+            }, 220);
+          }
           scheduleSave(250);
         }
         return;
@@ -4354,6 +4379,7 @@
     state.sourceImage = null;
     state.imageDataUrl = null;
     state.sourceCanvas = null;
+    clearWheelRotateFocus();
     resetPieceAtlas();
     state.backingStyle = null;
     state.puzzle = null;
@@ -4471,6 +4497,7 @@
     state.scatterAnims = [];
     state.flipAnims = [];
     state.dragCoverGroups = [];
+    clearWheelRotateFocus();
 
     const minLargePieces = Math.max(2, state.largeLockMinPieces || 5);
     const keepLargeGroup = (g) => isLargeUprightGroup(g) || g.pieces.length >= minLargePieces;
@@ -5542,10 +5569,11 @@
     const lightY = state.light.dirY;
     const topOffsetWGlobal = cardThickness > 0 ? slabHeightWorld : 0;
 
-    // Static board backbuffer cache while dragging a free piece:
-    // avoids redrawing all other 40..1500 pieces, 3D walls, and shadow masks on every mousemove frame!
-    const canUseDragCache = Boolean(
-      state.dragGroup &&
+    // Static board backbuffer cache while dragging or wheel-rotating a single unobstructed piece:
+    // avoids redrawing all other 40..1500 pieces, 3D walls, and shadow masks on every frame!
+    let focusGroup = state.dragGroup || state.wheelRotateGroup;
+    let canUseDragCache = Boolean(
+      focusGroup &&
       !state.solved &&
       !state.scatterAnims.length &&
       !state.flipAnims.length &&
@@ -5554,14 +5582,47 @@
       !tiltAnimating &&
       !state.isMiddleParting &&
       !state.winCelebration &&
-      drawGroups.length > 0 &&
-      drawGroups[drawGroups.length - 1] === state.dragGroup
+      drawGroups.length > 0
     );
+    if (canUseDragCache) {
+      const focusIdx = drawGroups[drawGroups.length - 1] === focusGroup
+        ? (drawGroups.length - 1)
+        : drawGroups.indexOf(focusGroup);
+      if (focusIdx === -1) {
+        canUseDragCache = false;
+      } else if (focusIdx < drawGroups.length - 1) {
+        // Check if any higher piece overlaps focusGroup's rotation circle; if not, safe to draw focusGroup last
+        const flb = focusGroup.localBounds;
+        const fCenter = localToWorld(focusGroup, (flb.minX + flb.maxX) * 0.5, (flb.minY + flb.maxY) * 0.5);
+        const fRad = Math.hypot(flb.maxX - flb.minX, flb.maxY - flb.minY) * 0.5 + 12;
+        const fMinX = fCenter.x - fRad;
+        const fMaxX = fCenter.x + fRad;
+        const fMinY = fCenter.y - fRad;
+        const fMaxY = fCenter.y + fRad;
+        let hasHigherOverlap = false;
+        for (let hi = focusIdx + 1; hi < drawGroups.length; hi++) {
+          const hwb = getGroupWorldBounds(drawGroups[hi]);
+          if (hwb.maxX >= fMinX && hwb.minX <= fMaxX && hwb.maxY >= fMinY && hwb.minY <= fMaxY) {
+            hasHigherOverlap = true;
+            break;
+          }
+        }
+        if (hasHigherOverlap) {
+          canUseDragCache = false;
+        } else {
+          const reordered = drawGroups.slice();
+          reordered.splice(focusIdx, 1);
+          reordered.push(focusGroup);
+          drawGroups = reordered;
+        }
+      }
+    }
     const bgKey = canUseDragCache
-      ? `${state.dragGroup.id}|${drawGroups.length}|${canvas.width}x${canvas.height}|${state.camera.x.toFixed(2)},${state.camera.y.toFixed(2)},${state.camera.zoom.toFixed(5)}|${viewPitch.toFixed(4)},${viewYaw.toFixed(4)}|${lightX.toFixed(3)},${lightY.toFixed(3)}|${state.boardTheme}|${state.physics3DEnabled ? 1 : 0}|${state.puzzle.pieces.length}`
+      ? `${focusGroup.id}|${drawGroups.length}|${canvas.width}x${canvas.height}|${state.camera.x.toFixed(2)},${state.camera.y.toFixed(2)},${state.camera.zoom.toFixed(5)}|${viewPitch.toFixed(4)},${viewYaw.toFixed(4)}|${lightX.toFixed(3)},${lightY.toFixed(3)}|${state.boardTheme}|${state.physics3DEnabled ? 1 : 0}|${state.puzzle.pieces.length}`
       : '';
     if (!canUseDragCache) {
       dragBgValid = false;
+      focusGroup = null;
     }
     const dragCacheHit = canUseDragCache && dragBgValid && dragBgKey === bgKey;
 
@@ -5766,7 +5827,7 @@
         const castsShadow = state.physics3DEnabled
           ? (isDragged || isExpanded || flipPose !== null || Boolean(scatterPose && (scatterPose.supportedInStack || scatterLift > 0.001)))
           : (isDragged || isExpanded || flipPose !== null);
-        if (!castsShadow || (canUseDragCache && isDragged)) continue;
+        if (!castsShadow || (canUseDragCache && group === focusGroup)) continue;
 
         const wb = getGroupWorldBounds(group);
         if (
@@ -6107,7 +6168,8 @@
       const scatterAnim = scatterMap ? scatterMap.get(group.id) : null;
       const flipAnim = flipMap ? flipMap.get(group.id) : null;
       const isDragged = group === state.dragGroup;
-      if (canUseDragCache && isDragged && !dragCacheHit) {
+      const isFocusCached = canUseDragCache && group === focusGroup;
+      if (isFocusCached && !dragCacheHit) {
         const { bgCtx } = getDragBgCanvas(canvas.width, canvas.height);
         bgCtx.setTransform(1, 0, 0, 1, 0, 0);
         bgCtx.clearRect(0, 0, canvas.width, canvas.height);
@@ -6351,8 +6413,8 @@
       const baseThickDx = thickDx * viewFlatBlend;
       const baseThickDy = thickDy * viewFlatBlend;
 
-      // When using the static drag backbuffer, draw the single dragged group's shadow directly right before its mesh
-      if (canUseDragCache && isDragged) {
+      // When using the static drag/rotate backbuffer, draw the single focused group's shadow directly right before its mesh
+      if (isFocusCached && (isDragged || (state.physics3DEnabled && scatterPose && (scatterPose.supportedInStack || scatterLift > 0.001)))) {
         const dragShadowDx = baseThickDx + Math.max(-96, Math.min(96, lightX * (2.6 + H_center))) + 8 * lightX * flipLift;
         const dragShadowDy = baseThickDy + Math.max(-115, Math.min(115, lightY * (2.6 + H_center))) + 14 * lightY * flipLift;
         ctx.save();
