@@ -2587,10 +2587,13 @@
                 }
               }
             } else {
-              oBody.vTipZ = Math.max(oBody.vTipZ, 2.4);
-              oBody.tipZ = Math.max(oBody.tipZ, 0.85);
-              oBody.vTiltX += -nx * 1.8;
-              oBody.vTiltY += -ny * 1.8;
+              // Large groups never lift or tilt when hit by a flipping piece; apply only a very slight flat nudge
+              const tinyScale = Math.min(1, 3 / Math.max(3, other.pieces.length));
+              const tinySpeed = avgCell * (0.28 + 0.14 * fp.edgeFactor) * tinyScale;
+              oBody.lockedPosition = false;
+              oBody.canRotate = false;
+              oBody.vx += nx * tinySpeed;
+              oBody.vy += ny * tinySpeed;
             }
           }
         }
@@ -2615,6 +2618,7 @@
       try {
         for (let i = 0; i < state.dragCoverGroups.length; i++) {
           const cg = state.dragCoverGroups[i];
+          if (cg.pieces.length >= 4 || isLargeUprightGroup(cg)) continue;
           const body = bodyMap.get(cg.id);
           if (!body) continue;
           const cb = getGroupWorldBounds(cg);
@@ -3309,11 +3313,14 @@
 
       if (!candidates.length) return [];
 
-      // Collect transitive upper pieces resting on top of cover pieces so stacks never swap z-order
+      // Collect transitive upper pieces resting on top of small cover pieces so stacks never swap z-order
       if (state.physics3DEnabled && state.groups.length <= 400) {
         const coverMap = new Map();
         for (let i = 0; i < candidates.length; i++) {
-          coverMap.set(candidates[i].other.id, candidates[i]);
+          const cand = candidates[i];
+          if (cand.other.pieces.length < 4 && !isLargeUprightGroup(cand.other)) {
+            coverMap.set(cand.other.id, cand);
+          }
         }
         upperPool.sort((a, b) => a.other.zIndex - b.other.zIndex);
         let addedTransitive = true;
@@ -3322,6 +3329,7 @@
           for (let u = 0; u < upperPool.length; u++) {
             const up = upperPool[u];
             if (coverMap.has(up.other.id)) continue;
+            if (up.other.pieces.length >= 4 || isLargeUprightGroup(up.other)) continue;
             for (const lower of coverMap.values()) {
               if (lower.other.zIndex >= up.other.zIndex) continue;
               const upperContact = findOverlapContact(lower.other, lower.ob, up.other, up.ob);
@@ -3343,6 +3351,7 @@
 
     const coverGroups = candidates
       .map((c) => c.other)
+      .filter((g) => g.pieces.length < 4 && !isLargeUprightGroup(g))
       .sort((a, b) => a.zIndex - b.zIndex);
 
     candidates.sort((a, b) => a.distSq - b.distSq);
@@ -3385,9 +3394,9 @@
       const tiltDirY = leverLen > 2 ? leverY / leverLen : -uy;
 
       const canDisplace = other.pieces.length < 4 && !isLargeUprightGroup(other);
-      const body = ensurePhysicsBody(other, !canDisplace, c.indirect ? 1 : 0);
 
       if (canDisplace) {
+        const body = ensurePhysicsBody(other, false, c.indirect ? 1 : 0);
         const pieceCount = other.pieces.length;
         const invMass = 1 / (0.85 + 0.45 * (pieceCount - 1));
         // Gentle stationary lift: keep far edge resting on the table unless almost fully atop picked piece
@@ -3415,23 +3424,14 @@
           const settleSpin = (torqueArm * 26 + (Math.random() - 0.5) * 10) * indirectScale;
           body.vAngleDeg = Math.max(-55, Math.min(55, body.vAngleDeg + settleSpin * invMass));
         }
-      } else if (state.physics3DEnabled) {
-        // Larger/locked pieces stay grounded on far edge while lifted strictly at contact edge
-        const baseLift = contact.ratio > 0.65 ? ((contact.ratio - 0.65) / 0.35) * 0.72 : 0;
-        body.z = Math.max(body.z, baseLift);
-        body.vz = Math.max(body.vz, baseLift > 0 ? 1.0 : 0);
-        body.tipZ = Math.max(body.tipZ, 0.96 + 0.22 * contact.ratio);
-        body.vTipZ = Math.max(body.vTipZ, 1.4);
-        body.bounces = 0;
-        body.tiltX += tiltDirX * 0.68;
-        body.tiltY += tiltDirY * 0.68;
-        body.vTiltX += tiltDirX * 1.1;
-        body.vTiltY += tiltDirY * 1.1;
-
-        if (!isLargeUprightGroup(other)) {
-          const torqueArm = (leverX * uy - leverY * ux) / halfCell;
-          body.vWobbleDeg += Math.max(-35, Math.min(35, torqueArm * 24));
-        }
+      } else {
+        // Large assembled groups stay completely flat (no 3D lift/tilt/wobble); apply only a very slight flat nudge
+        const body = ensurePhysicsBody(other, false, 0);
+        body.canRotate = false;
+        const tinyScale = Math.min(1, 3 / Math.max(3, other.pieces.length));
+        const tinySpeed = avgCell * (0.28 + Math.random() * 0.14) * tinyScale;
+        body.vx += ux * tinySpeed;
+        body.vy += uy * tinySpeed;
       }
     }
 
