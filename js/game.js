@@ -3882,13 +3882,10 @@
         const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
         state.lastPieceRotateWheelAt = now;
         rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
-        state.stackDirty = true;
-        if (!state.dragGroup && trySnapAndMerge(targetGroup)) {
-          state.lastSnapMergeAt = now;
-          saveGameNow();
-        } else {
-          scheduleSave(250);
+        if (state.physics3DEnabled) {
+          state.stackDirty = true;
         }
+        scheduleSave(250);
         return;
       }
     }
