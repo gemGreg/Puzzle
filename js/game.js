@@ -5308,6 +5308,24 @@
     return { smCanvas: shadowMaskCanvas, smCtx: shadowMaskCtx };
   }
 
+  let dragBgCanvas = null;
+  let dragBgCtx = null;
+  let dragBgKey = '';
+  let dragBgValid = false;
+
+  function getDragBgCanvas(w, h) {
+    if (!dragBgCanvas) {
+      dragBgCanvas = document.createElement('canvas');
+      dragBgCtx = dragBgCanvas.getContext('2d');
+    }
+    if (dragBgCanvas.width !== w || dragBgCanvas.height !== h) {
+      dragBgCanvas.width = Math.max(1, w);
+      dragBgCanvas.height = Math.max(1, h);
+      dragBgValid = false;
+    }
+    return { bgCanvas: dragBgCanvas, bgCtx: dragBgCtx };
+  }
+
   const _renderFlipMap = new Map();
   const _renderScatterMap = new Map();
   const _renderShadowCasters = [];
@@ -5435,11 +5453,10 @@
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, viewW, viewH);
-
-    drawBackgroundDots(viewW, viewH);
 
     if (!state.puzzle || !state.sourceCanvas) {
+      ctx.clearRect(0, 0, viewW, viewH);
+      drawBackgroundDots(viewW, viewH);
       ctx.restore();
       return;
     }
@@ -5524,6 +5541,46 @@
     const lightX = state.light.dirX;
     const lightY = state.light.dirY;
     const topOffsetWGlobal = cardThickness > 0 ? slabHeightWorld : 0;
+
+    // Static board backbuffer cache while dragging a free piece:
+    // avoids redrawing all other 40..1500 pieces, 3D walls, and shadow masks on every mousemove frame!
+    const canUseDragCache = Boolean(
+      state.dragGroup &&
+      !state.solved &&
+      !state.scatterAnims.length &&
+      !state.flipAnims.length &&
+      !state.dragCoverGroups.length &&
+      !state.snapFlashes.length &&
+      !tiltAnimating &&
+      !state.isMiddleParting &&
+      !state.winCelebration &&
+      drawGroups.length > 0 &&
+      drawGroups[drawGroups.length - 1] === state.dragGroup
+    );
+    const bgKey = canUseDragCache
+      ? `${state.dragGroup.id}|${drawGroups.length}|${canvas.width}x${canvas.height}|${state.camera.x.toFixed(2)},${state.camera.y.toFixed(2)},${state.camera.zoom.toFixed(5)}|${viewPitch.toFixed(4)},${viewYaw.toFixed(4)}|${lightX.toFixed(3)},${lightY.toFixed(3)}|${state.boardTheme}|${state.physics3DEnabled ? 1 : 0}|${state.puzzle.pieces.length}`
+      : '';
+    if (!canUseDragCache) {
+      dragBgValid = false;
+    }
+    const dragCacheHit = canUseDragCache && dragBgValid && dragBgKey === bgKey;
+
+    if (dragCacheHit) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(dragBgCanvas, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (!usePersp3D) {
+        ctx.translate(state.camera.x, state.camera.y);
+        ctx.scale(state.camera.zoom, state.camera.zoom);
+      }
+    } else {
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, viewW, viewH);
+      drawBackgroundDots(viewW, viewH);
+      ctx.restore();
+    }
 
     const applyPlaneAtPivot = (
       targetCtx,
@@ -5663,7 +5720,7 @@
     // Pass 0: Collect all shadow casters and render a single unified non-stacking table shadow layer
     const shadowCasters = _renderShadowCasters;
     shadowCasters.length = 0;
-    const anyPossibleShadows = Boolean(
+    const anyPossibleShadows = !dragCacheHit && Boolean(
       state.physics3DEnabled ||
       state.dragGroup ||
       flipMap ||
@@ -5709,7 +5766,7 @@
         const castsShadow = state.physics3DEnabled
           ? (isDragged || isExpanded || flipPose !== null || Boolean(scatterPose && (scatterPose.supportedInStack || scatterLift > 0.001)))
           : (isDragged || isExpanded || flipPose !== null);
-        if (!castsShadow) continue;
+        if (!castsShadow || (canUseDragCache && isDragged)) continue;
 
         const wb = getGroupWorldBounds(group);
         if (
@@ -6043,12 +6100,21 @@
       ctx.restore();
     };
 
-    for (let gi = 0; gi < drawGroups.length; gi++) {
+    const startGi = dragCacheHit ? (drawGroups.length - 1) : 0;
+    for (let gi = startGi; gi < drawGroups.length; gi++) {
       const group = drawGroups[gi];
       const isCelebratingGroup = Boolean(state.winCelebration && state.groups.length === 1 && state.groups[0] === group);
       const scatterAnim = scatterMap ? scatterMap.get(group.id) : null;
       const flipAnim = flipMap ? flipMap.get(group.id) : null;
       const isDragged = group === state.dragGroup;
+      if (canUseDragCache && isDragged && !dragCacheHit) {
+        const { bgCtx } = getDragBgCanvas(canvas.width, canvas.height);
+        bgCtx.setTransform(1, 0, 0, 1, 0, 0);
+        bgCtx.clearRect(0, 0, canvas.width, canvas.height);
+        bgCtx.drawImage(canvas, 0, 0);
+        dragBgValid = true;
+        dragBgKey = bgKey;
+      }
       let drawX = group.x;
       let drawY = group.y;
       let drawAngleDeg = group.angleDeg;
@@ -6284,6 +6350,23 @@
         : 0;
       const baseThickDx = thickDx * viewFlatBlend;
       const baseThickDy = thickDy * viewFlatBlend;
+
+      // When using the static drag backbuffer, draw the single dragged group's shadow directly right before its mesh
+      if (canUseDragCache && isDragged) {
+        const dragShadowDx = baseThickDx + Math.max(-96, Math.min(96, lightX * (2.6 + H_center))) + 8 * lightX * flipLift;
+        const dragShadowDy = baseThickDy + Math.max(-115, Math.min(115, lightY * (2.6 + H_center))) + 14 * lightY * flipLift;
+        ctx.save();
+        ctx.globalAlpha = UNIFORM_SHADOW_ALPHA;
+        applyPlaneAtPivot(
+          ctx, pcx, pcy, drawX, drawY, angleRad,
+          0, 0, 0, dragShadowDx, dragShadowDy,
+          group, scatterPose, flipPose, has3DXform, true, null
+        );
+        ctx.fillStyle = '#000';
+        const dragUnified = getGroupUnifiedPath(group);
+        if (dragUnified) ctx.fill(dragUnified);
+        ctx.restore();
+      }
 
       const lbDraw = group.localBounds;
       const mirrorSumX = (group.faceDown && !flipPose) ? (lbDraw.minX + lbDraw.maxX) : null;
