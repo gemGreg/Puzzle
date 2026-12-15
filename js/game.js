@@ -4058,21 +4058,32 @@
 
     state.groups = stationaryGroups.concat(dropGroups);
     const n = state.groups.length;
-    if (n > 400) {
-      for (let i = 0; i < n; i++) {
-        state.groups[i].restPose = null;
-      }
-      return;
-    }
 
     const avgCell = state.puzzle.avgCellSize || 80;
-    const boardW = state.puzzle.boardW;
-    const boardH = state.puzzle.boardH;
     const viewW = boardContainer.clientWidth || 800;
     const viewH = boardContainer.clientHeight || 600;
-    const viewCenter = screenToWorld(viewW * 0.5, viewH * 0.5);
-    const halfSpanX = Math.max(avgCell * 1.6, Math.min(boardW * 0.48, (viewW / state.camera.zoom) * 0.30));
-    const halfSpanY = Math.max(avgCell * 1.4, Math.min(boardH * 0.48, (viewH / state.camera.zoom) * 0.28));
+    const pieceScreenHalf = Math.max(18, Math.min(72, avgCell * state.camera.zoom * 0.55));
+    const padX = Math.max(pieceScreenHalf, viewW * 0.15);
+    const padY = Math.max(pieceScreenHalf, viewH * 0.15);
+    const minSx = padX;
+    const maxSx = Math.max(minSx + 40, viewW - padX);
+    const minSy = padY;
+    const maxSy = Math.max(minSy + 40, viewH - padY);
+
+    let previewExcl = null;
+    if (!previewBox.hidden) {
+      const bRect = boardContainer.getBoundingClientRect();
+      const pRect = previewBox.getBoundingClientRect();
+      if (pRect.width > 0 && pRect.height > 0) {
+        const margin = Math.max(16, avgCell * state.camera.zoom * 0.45);
+        previewExcl = {
+          x0: pRect.left - bRect.left - margin,
+          y0: pRect.top - bRect.top - margin,
+          x1: pRect.right - bRect.left + margin,
+          y1: pRect.bottom - bRect.top + margin
+        };
+      }
+    }
 
     for (let i = 0; i < stationaryGroups.length; i++) {
       stationaryGroups[i].zIndex = i + 1;
@@ -4094,10 +4105,21 @@
       const lCx = (lb.minX + lb.maxX) * 0.5;
       const lCy = (lb.minY + lb.maxY) * 0.5;
       const rotC = rotateLocal(lCx, lCy, group.angleDeg);
-      const targetCx = viewCenter.x + (Math.random() * 2 - 1) * halfSpanX;
-      const targetCy = viewCenter.y + (Math.random() * 2 - 1) * halfSpanY;
-      group.x = targetCx - rotC.x;
-      group.y = targetCy - rotC.y;
+
+      let sx = minSx + Math.random() * (maxSx - minSx);
+      let sy = minSy + Math.random() * (maxSy - minSy);
+      if (previewExcl) {
+        for (let attempt = 0; attempt < 14; attempt++) {
+          if (sx < previewExcl.x0 || sx > previewExcl.x1 || sy < previewExcl.y0 || sy > previewExcl.y1) {
+            break;
+          }
+          sx = minSx + Math.random() * (maxSx - minSx);
+          sy = minSy + Math.random() * (maxSy - minSy);
+        }
+      }
+      const targetWorld = screenToWorld(sx, sy);
+      group.x = targetWorld.x - rotC.x;
+      group.y = targetWorld.y - rotC.y;
 
       const body = ensurePhysicsBody(group, false, 0);
       body.isDropAnim = true;
