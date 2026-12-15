@@ -62,6 +62,7 @@
   const optLargeLockRow = document.getElementById('opt-large-lock-row');
   const optLargeLockMin = document.getElementById('opt-large-lock-min');
   const optWheelZoom = document.getElementById('opt-wheel-zoom');
+  const optFlipEnabled = document.getElementById('opt-flip-enabled');
   const optWheelCooldown = document.getElementById('opt-wheel-cooldown');
   const optWheelCooldownLabel = document.getElementById('opt-wheel-cooldown-label');
   const optSnapMode = document.getElementById('opt-snap-mode');
@@ -98,6 +99,7 @@
   const SNAP_MODE_STORAGE_KEY = 'puzzle_snap_mode';
   const BOARD_THEME_STORAGE_KEY = 'puzzle_board_theme_v2';
   const LANGUAGE_STORAGE_KEY = 'puzzle_language';
+  const FLIP_ENABLED_STORAGE_KEY = 'puzzle_flip_enabled';
 
   function tr(key, vars) {
     const lang = state ? state.language : 'pl';
@@ -123,10 +125,12 @@
     lockLargeUpright: true,
     largeLockMinPieces: DEFAULT_LARGE_LOCK_MIN_PIECES,
     wheelZoomEnabled: true,
+    flipEnabled: false,
     wheelCooldownMs: DEFAULT_WHEEL_COOLDOWN_MS,
     snapMode: DEFAULT_SNAP_MODE,
     boardTheme: DEFAULT_BOARD_THEME,
-    groups: [],              // Array of { id, x, y, angleDeg, zIndex, pieces, localBounds }
+    backingStyle: null,
+    groups: [],              // Array of { id, x, y, angleDeg, zIndex, faceDown, pieces, localBounds }
     maxZ: 1,
     nextGroupId: 1,
     camera: { x: 0, y: 0, zoom: 1 },
@@ -134,16 +138,31 @@
     dragOffset: { x: 0, y: 0 },
     dragStartScreen: { x: 0, y: 0 },
     dragMovedPx: 0,
+    dragPrevWorld: null,
+    dragPrevTime: 0,
+    dragPickupTime: 0,
+    dragOrigZ: 0,
+    dragHeightW: 0,
+    dragHeightLastTime: 0,
+    lastCoverPruneAt: 0,
+    dragWorldVel: { x: 0, y: 0 },
+    dragCoverGroups: [],     // Groups originally on top of dragGroup that still overlap it
     isPanning: false,
     panButton: -1,
     panLast: { x: 0, y: 0 },
+    isViewTilting: false,
+    viewTiltLast: { x: 0, y: 0 },
+    viewTilt: { pitch: 0, yaw: 0, targetPitch: 0, targetYaw: 0, lastTime: 0 },
+    light: { dirX: 0.62, dirY: 0.92 },
     isMiddleParting: false,
     middleBrushWorld: null,  // { x, y } world cursor position while MMB is held during gameplay
     middleBrushLastTime: 0,
     lastPieceRotateWheelAt: -Infinity,
     lastSnapMergeAt: -Infinity,
     snapFlashes: [],         // [{ group, sides, startTime, duration }]
-    scatterAnims: [],        // [{ group, startTime, duration, prevX, prevY, prevAngleDeg, finalX, finalY, finalAngleDeg, tiltAxisX, tiltAxisY, popHeight }]
+    scatterAnims: [],        // Active rigid-body pickup/tilt physics bodies
+    scatterLastTime: 0,
+    flipAnims: [],           // [{ group, fromFaceDown, toFaceDown, startTime, duration, axisAngleRad }]
     winCelebration: null,    // { startTime, duration, maxExpand, startCam, targetCam, camSettled }
     solvedHoverWorld: null,  // { x, y } world cursor position for cursor parting (MMB in-game / hover post-win)
     solvedHoverStates: null, // Array of { amount, ox, oy, rotRad } per piece.id
@@ -154,6 +173,7 @@
     elapsedSeconds: 0,
     timerInterval: null,
     solved: false,
+    stackDirty: true,
     previewWidth: 240,
     previewHeight: 195,
     previewCustomSized: false,
@@ -346,6 +366,104 @@
     return { srcCanvas, targetSrcScale };
   }
 
+  function rgbToHsl(r, g, b) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    let h = 0;
+    let s = 0;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === rn) {
+        h = (gn - bn) / d + (gn < bn ? 6 : 0);
+      } else if (max === gn) {
+        h = (bn - rn) / d + 2;
+      } else {
+        h = (rn - gn) / d + 4;
+      }
+      h /= 6;
+    }
+    return { h: h * 360, s, l };
+  }
+
+  function computeBackingStyle(srcCanvas) {
+    let avgR = 90;
+    let avgG = 110;
+    let avgB = 130;
+    try {
+      const sampleCanvas = document.createElement('canvas');
+      sampleCanvas.width = 24;
+      sampleCanvas.height = 24;
+      const sampleCtx = sampleCanvas.getContext('2d');
+      sampleCtx.drawImage(srcCanvas, 0, 0, 24, 24);
+      const data = sampleCtx.getImageData(0, 0, 24, 24).data;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 20) {
+          sumR += data[i];
+          sumG += data[i + 1];
+          sumB += data[i + 2];
+          count++;
+        }
+      }
+      if (count > 0) {
+        avgR = sumR / count;
+        avgG = sumG / count;
+        avgB = sumB / count;
+      }
+    } catch (_) {}
+
+    const hsl = rgbToHsl(avgR, avgG, avgB);
+    let backH;
+    let backS;
+    if (hsl.s < 0.14) {
+      // Grayscale/neutral photos get a distinct saturated terracotta or slate-teal back
+      backH = avgR >= avgB ? 194 : 26;
+      backS = 0.50;
+    } else {
+      backH = (hsl.h + 180) % 360;
+      backS = Math.max(0.45, Math.min(0.68, 0.58 - hsl.s * 0.10));
+    }
+
+    const backL = hsl.l < 0.46
+      ? Math.min(0.75, Math.max(0.60, hsl.l + 0.36))
+      : Math.max(0.28, Math.min(0.44, hsl.l - 0.30));
+
+    const baseColor = `hsl(${Math.round(backH)}, ${Math.round(backS * 100)}%, ${Math.round(backL * 100)}%)`;
+    const innerRim = backL > 0.52 ? 'rgba(0, 0, 0, 0.18)' : 'rgba(255, 255, 255, 0.20)';
+
+    let pattern = null;
+    try {
+      const patCanvas = document.createElement('canvas');
+      patCanvas.width = 16;
+      patCanvas.height = 16;
+      const patCtx = patCanvas.getContext('2d');
+      patCtx.fillStyle = baseColor;
+      patCtx.fillRect(0, 0, 16, 16);
+      patCtx.strokeStyle = backL > 0.52 ? 'rgba(0, 0, 0, 0.055)' : 'rgba(255, 255, 255, 0.065)';
+      patCtx.lineWidth = 1;
+      patCtx.beginPath();
+      patCtx.moveTo(-4, 16);
+      patCtx.lineTo(16, -4);
+      patCtx.moveTo(0, 20);
+      patCtx.lineTo(20, 0);
+      patCtx.stroke();
+      patCtx.fillStyle = backL > 0.52 ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)';
+      patCtx.fillRect(3, 4, 2, 2);
+      patCtx.fillRect(11, 12, 2, 2);
+      pattern = ctx.createPattern(patCanvas, 'repeat');
+    } catch (_) {}
+
+    return { baseColor, pattern, innerRim };
+  }
+
   function computeBoardSizeForTarget(rawW, rawH, targetPieces) {
     const maxLogical = Math.min(1800, Math.max(720, Math.round(Math.sqrt(targetPieces) * 44)));
     const minLogical = 420;
@@ -427,6 +545,7 @@
     state.imageDataUrl = pending.imageDataUrl;
     state.sourceCanvas = pending.srcCanvas;
     state.imageScale = pending.imageScale;
+    state.backingStyle = computeBackingStyle(pending.srcCanvas);
 
     const puzzle = pending.puzzle;
     state.pendingSetup = null;
@@ -466,8 +585,11 @@
     state.maxZ = 1;
     state.nextGroupId = 1;
     state.dragGroup = null;
+    state.dragCoverGroups = [];
     state.snapFlashes = [];
     state.scatterAnims = [];
+    state.scatterLastTime = 0;
+    state.flipAnims = [];
     state.winCelebration = null;
     resetSolvedHover();
     state.solved = false;
@@ -527,6 +649,7 @@
     const { srcCanvas, targetSrcScale } = createSourceCanvas(img, boardW, boardH);
     state.sourceCanvas = srcCanvas;
     state.imageScale = targetSrcScale;
+    state.backingStyle = computeBackingStyle(srcCanvas);
 
     const puzzle = PuzzleGeometry.generatePuzzle(boardW, boardH, targetPieces);
     state.puzzle = puzzle;
@@ -536,8 +659,11 @@
     state.maxZ = 1;
     state.nextGroupId = 1;
     state.dragGroup = null;
+    state.dragCoverGroups = [];
     state.snapFlashes = [];
     state.scatterAnims = [];
+    state.scatterLastTime = 0;
+    state.flipAnims = [];
     state.winCelebration = null;
     resetSolvedHover();
     state.solved = false;
@@ -607,6 +733,7 @@
         y: targetCenterY - rotatedCenter.y,
         angleDeg,
         zIndex: state.maxZ++,
+        faceDown: state.flipEnabled ? (Math.random() < 0.40) : false,
         pieces: [piece],
         localBounds: {
           minX: piece.bbox.x,
@@ -618,6 +745,7 @@
       piece.group = group;
       state.groups.push(group);
     });
+    state.stackDirty = true;
   }
 
   function normalizeAngleDeg(deg) {
@@ -691,13 +819,29 @@
   }
 
   function getGroupWorldBounds(group) {
+    const pLen = group.pieces.length;
+    if (
+      group._wb &&
+      group._wbX === group.x &&
+      group._wbY === group.y &&
+      group._wbAngle === group.angleDeg &&
+      group._wbCount === pLen
+    ) {
+      return group._wb;
+    }
     const rb = getRotatedBounds(group.localBounds, group.angleDeg);
-    return {
+    const wb = {
       minX: group.x + rb.minX,
       minY: group.y + rb.minY,
       maxX: group.x + rb.maxX,
       maxY: group.y + rb.maxY
     };
+    group._wb = wb;
+    group._wbX = group.x;
+    group._wbY = group.y;
+    group._wbAngle = group.angleDeg;
+    group._wbCount = pLen;
+    return wb;
   }
 
   function computeNextAngleWithCardinalStop(oldAngleDeg, deltaDeg) {
@@ -732,6 +876,7 @@
       state.dragOffset.x = pivotWx - group.x;
       state.dragOffset.y = pivotWy - group.y;
     }
+    state.stackDirty = true;
     state.needsRender = true;
   }
 
@@ -794,14 +939,263 @@
     };
   }
 
+  const BASE_REST_PITCH = 0;
+
+  function getRestViewPitch() {
+    return (state.puzzle && !state.solved) ? BASE_REST_PITCH : 0;
+  }
+
+  function isViewTilted() {
+    const vt = state.viewTilt;
+    const restPitch = getRestViewPitch();
+    return state.isViewTilting || Math.abs(vt.pitch - restPitch) > 0.01 || Math.abs(vt.yaw) > 0.01;
+  }
+
+  function resetViewTiltImmediate() {
+    const restPitch = getRestViewPitch();
+    state.isViewTilting = false;
+    state.viewTilt.pitch = restPitch;
+    state.viewTilt.yaw = 0;
+    state.viewTilt.targetPitch = restPitch;
+    state.viewTilt.targetYaw = 0;
+    state.viewTilt.lastTime = 0;
+  }
+
+  function getViewPerspectiveDist(viewH) {
+    return Math.max(760, (viewH || 800) * 1.45);
+  }
+
+  const CARD_WALL_PALETTE_FRONT = Array.from({ length: 12 }, (_, i) => {
+    const t = i / 11;
+    const r = Math.round(64 + t * 72);
+    const g = Math.round(50 + t * 58);
+    const b = Math.round(37 + t * 47);
+    return `rgb(${r}, ${g}, ${b})`;
+  });
+  const CARD_WALL_PALETTE_BACK = Array.from({ length: 12 }, (_, i) => {
+    const t = i / 11;
+    const r = Math.round(52 + t * 52);
+    const g = Math.round(45 + t * 45);
+    const b = Math.round(39 + t * 39);
+    return `rgb(${r}, ${g}, ${b})`;
+  });
+
+  function sampleCubicPoint(c, t) {
+    const mt = 1 - t;
+    const mt2 = mt * mt;
+    const t2 = t * t;
+    return {
+      x: mt2 * mt * c.start.x + 3 * mt2 * t * c.cp1.x + 3 * mt * t2 * c.cp2.x + t2 * t * c.end.x,
+      y: mt2 * mt * c.start.y + 3 * mt2 * t * c.cp1.y + 3 * mt * t2 * c.cp2.y + t2 * t * c.end.y
+    };
+  }
+
+  function getPieceWallEdges(piece) {
+    if (piece._wallEdges) return piece._wallEdges;
+    const edges = [];
+    for (let s = 0; s < piece.sides.length; s++) {
+      const side = piece.sides[s];
+      const segs = [];
+      const cubics = side.cubics;
+      const stepsPerCubic = cubics.length <= 1 ? 1 : 4;
+      for (let ci = 0; ci < cubics.length; ci++) {
+        const c = cubics[ci];
+        let prev = c.start;
+        for (let st = 1; st <= stepsPerCubic; st++) {
+          const cur = st === stepsPerCubic ? c.end : sampleCubicPoint(c, st / stepsPerCubic);
+          const dx = cur.x - prev.x;
+          const dy = cur.y - prev.y;
+          const len = Math.hypot(dx, dy);
+          if (len > 0.25) {
+            segs.push({
+              x0: prev.x,
+              y0: prev.y,
+              x1: cur.x,
+              y1: cur.y,
+              nx: dy / len,
+              ny: -dx / len
+            });
+          }
+          prev = cur;
+        }
+      }
+      edges.push({ neighborId: side.neighborId, segs });
+    }
+    piece._wallEdges = edges;
+    return edges;
+  }
+
+  function getGroupUnifiedPath(group) {
+    if (!group || !group.pieces.length) return null;
+    if (group.pieces.length === 1) return group.pieces[0].path;
+    if (group._unifiedPath && group._unifiedCount === group.pieces.length) {
+      return group._unifiedPath;
+    }
+    const combined = new Path2D();
+    for (let i = 0; i < group.pieces.length; i++) {
+      combined.addPath(group.pieces[i].path);
+    }
+    group._unifiedPath = combined;
+    group._unifiedCount = group.pieces.length;
+    return combined;
+  }
+
+  // Exact perspective info (unclamped depth) for culling & tessellation decisions
+  function getPerspInfoAt(wx, wy, hWorld, viewW, viewH) {
+    const pitch = state.viewTilt.pitch;
+    const yaw = state.viewTilt.yaw;
+    const zoom = state.camera.zoom;
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const D = getViewPerspectiveDist(viewH);
+    const px0 = wx * zoom + state.camera.x - halfW;
+    const py0 = wy * zoom + state.camera.y - halfH;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const rx = px0 * cosY - py0 * sinY;
+    const ry = px0 * sinY + py0 * cosY;
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const zw = hWorld * zoom;
+    const dist = D - ry * sinP - zw * cosP;
+    const persp = D / Math.max(D * 0.16, dist);
+    return {
+      x: halfW + rx * persp,
+      y: halfH + (ry * cosP - zw * sinP) * persp,
+      persp,
+      dist,
+      D
+    };
+  }
+
+  function worldToTiltedScreen(wx, wy, viewW, viewH, hWorld = 0) {
+    const sx0 = wx * state.camera.zoom + state.camera.x;
+    const sy0 = wy * state.camera.zoom + state.camera.y;
+    const pitch = state.viewTilt.pitch;
+    const yaw = state.viewTilt.yaw;
+    if (pitch <= 0.0004 && Math.abs(yaw) <= 0.0004 && Math.abs(hWorld) <= 0.0001) {
+      return { x: sx0, y: sy0 };
+    }
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const cx = sx0 - halfW;
+    const cy = sy0 - halfH;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const rx = cx * cosY - cy * sinY;
+    const ry = cx * sinY + cy * cosY;
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const zw = hWorld * state.camera.zoom;
+    const D = getViewPerspectiveDist(viewH);
+    const dist = Math.max(D * 0.16, D - ry * sinP - zw * cosP);
+    const persp = D / dist;
+    return {
+      x: halfW + rx * persp,
+      y: halfH + (ry * cosP - zw * sinP) * persp
+    };
+  }
+
+  function applyPerspectivePlane(
+    targetCtx,
+    viewW,
+    viewH,
+    cxW,
+    cyW,
+    gx,
+    gy,
+    gAngleRad,
+    sXw,
+    sYw,
+    hCWorld,
+    gObj,
+    gScatter,
+    gFlip,
+    gHas3D,
+    preMat = null
+  ) {
+    const pitch = state.viewTilt.pitch;
+    const yaw = state.viewTilt.yaw;
+    const zoom = state.camera.zoom;
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const D = getViewPerspectiveDist(viewH);
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+
+    const px0 = cxW * zoom + state.camera.x - halfW;
+    const py0 = cyW * zoom + state.camera.y - halfH;
+    const rx = px0 * cosY - py0 * sinY;
+    const ry = px0 * sinY + py0 * cosY;
+    const zw = hCWorld * zoom;
+    const dist = Math.max(D * 0.16, D - ry * sinP - zw * cosP);
+    const persp = D / dist;
+    const sxRel = rx * persp;
+    const syRel = (ry * cosP - zw * sinP) * persp;
+
+    const drxDx = zoom * cosY;
+    const dryDx = zoom * sinY;
+    const dzwDx = zoom * sXw;
+    const dvyDx = dryDx * cosP - dzwDx * sinP;
+    const ddistDx = -dryDx * sinP - dzwDx * cosP;
+    const a = persp * drxDx - (sxRel / dist) * ddistDx;
+    const b = persp * dvyDx - (syRel / dist) * ddistDx;
+
+    const drxDy = -zoom * sinY;
+    const dryDy = zoom * cosY;
+    const dzwDy = zoom * sYw;
+    const dvyDy = dryDy * cosP - dzwDy * sinP;
+    const ddistDy = -dryDy * sinP - dzwDy * cosP;
+    const c = persp * drxDy - (sxRel / dist) * ddistDy;
+    const d = persp * dvyDy - (syRel / dist) * ddistDy;
+
+    targetCtx.translate(halfW + sxRel, halfH + syRel);
+    targetCtx.transform(a, b, c, d, 0, 0);
+    if (preMat) {
+      targetCtx.transform(preMat[0], preMat[1], preMat[2], preMat[3], 0, 0);
+    }
+    targetCtx.translate(gx - cxW, gy - cyW);
+    if (gAngleRad !== 0) targetCtx.rotate(gAngleRad);
+    if (gHas3D) applyGroup3DLift(targetCtx, gObj, gScatter, gFlip);
+  }
+
+  function untiltedScreenCoords(sx, sy) {
+    const pitch = state.viewTilt.pitch;
+    const yaw = state.viewTilt.yaw;
+    if (pitch <= 0.0004 && Math.abs(yaw) <= 0.0004) {
+      return { x: sx, y: sy };
+    }
+    const viewW = boardContainer.clientWidth || 1;
+    const viewH = boardContainer.clientHeight || 1;
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const D = getViewPerspectiveDist(viewH);
+    const dxS = sx - halfW;
+    const dyS = sy - halfH;
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const denom = Math.max(D * 0.14, cosP * D + dyS * sinP);
+    const rx = (dxS * cosP * D) / denom;
+    const ry = (dyS * D) / denom;
+    const cosY = Math.cos(-yaw);
+    const sinY = Math.sin(-yaw);
+    return {
+      x: halfW + rx * cosY - ry * sinY,
+      y: halfH + rx * sinY + ry * cosY
+    };
+  }
+
   function setZoomAt(newZoom, screenX, screenY) {
     const clamped = Math.min(6.0, Math.max(0.06, newZoom));
-    const worldX = (screenX - state.camera.x) / state.camera.zoom;
-    const worldY = (screenY - state.camera.y) / state.camera.zoom;
+    const base = untiltedScreenCoords(screenX, screenY);
+    const worldX = (base.x - state.camera.x) / state.camera.zoom;
+    const worldY = (base.y - state.camera.y) / state.camera.zoom;
 
     state.camera.zoom = clamped;
-    state.camera.x = screenX - worldX * clamped;
-    state.camera.y = screenY - worldY * clamped;
+    state.camera.x = base.x - worldX * clamped;
+    state.camera.y = base.y - worldY * clamped;
     updateZoomLabel();
     state.needsRender = true;
     scheduleSave(300);
@@ -812,9 +1206,10 @@
   }
 
   function screenToWorld(sx, sy) {
+    const base = untiltedScreenCoords(sx, sy);
     return {
-      x: (sx - state.camera.x) / state.camera.zoom,
-      y: (sy - state.camera.y) / state.camera.zoom
+      x: (base.x - state.camera.x) / state.camera.zoom,
+      y: (base.y - state.camera.y) / state.camera.zoom
     };
   }
 
@@ -828,7 +1223,7 @@
 
   function isWorldPointInGroup(g, wx, wy) {
     const local = worldToGroupLocal(g, wx, wy);
-    const lx = local.x;
+    const lx = g.faceDown ? (g.localBounds.minX + g.localBounds.maxX) - local.x : local.x;
     const ly = local.y;
     if (
       lx < g.localBounds.minX ||
@@ -888,7 +1283,7 @@
    * and permanently merge them (including multi-way bridge merges).
    */
   function trySnapAndMerge(dragGroup) {
-    if (!state.puzzle) return false;
+    if (!state.puzzle || dragGroup.faceDown) return false;
     const piecesById = state.puzzle.pieces;
     const snapCfg = SNAP_MODES[state.snapMode] || SNAP_MODES[DEFAULT_SNAP_MODE];
     const baseDist = Math.min(28, state.puzzle.avgCellSize * 0.30) * snapCfg.distScale;
@@ -907,7 +1302,7 @@
         if (nid < 0) continue;
         const neighbor = piecesById[nid];
         const neighborGroup = neighbor.group;
-        if (!neighborGroup || neighborGroup === dragGroup) continue;
+        if (!neighborGroup || neighborGroup === dragGroup || neighborGroup.faceDown) continue;
         if (angularDistanceDeg(neighborGroup.angleDeg, dragGroup.angleDeg) > snapAngleTol) continue;
 
         const posActual = localToWorld(dragGroup, piece.centerX, piece.centerY);
@@ -972,7 +1367,7 @@
           const nid = piece.sides[s].neighborId;
           if (nid < 0) continue;
           const otherGroup = piecesById[nid].group;
-          if (!otherGroup || otherGroup === anchorGroup) continue;
+          if (!otherGroup || otherGroup === anchorGroup || otherGroup.faceDown) continue;
           if (angularDistanceDeg(otherGroup.angleDeg, anchorGroup.angleDeg) > snapAngleTol) continue;
 
           const posActual = localToWorld(otherGroup, piece.centerX, piece.centerY);
@@ -1009,6 +1404,7 @@
 
     updateStats();
     checkVictory();
+    state.stackDirty = true;
     state.needsRender = true;
     return true;
   }
@@ -1094,6 +1490,9 @@
     if (state.groups.length === 1) {
       state.solved = true;
       state.scatterAnims = [];
+      state.flipAnims = [];
+      state.dragCoverGroups = [];
+      state.groups[0].faceDown = false;
       stopTimer();
       straightenGroupToUpright(state.groups[0]);
 
@@ -1148,6 +1547,7 @@
         y: g.y,
         angleDeg: g.angleDeg || 0,
         zIndex: g.zIndex,
+        faceDown: Boolean(g.faceDown),
         pieceIds: g.pieces.map((p) => p.id),
         localBounds: g.localBounds
       })),
@@ -1241,13 +1641,17 @@
           state.imageDataUrl = resolvedUrl;
           state.sourceCanvas = srcCanvas;
           state.imageScale = targetSrcScale;
+          state.backingStyle = computeBackingStyle(srcCanvas);
           state.puzzle = puzzle;
           state.serializedPuzzle = saved.puzzle;
           state.maxZ = saved.maxZ || 1;
           state.nextGroupId = saved.nextGroupId || 1;
           state.dragGroup = null;
+          state.dragCoverGroups = [];
           state.snapFlashes = [];
           state.scatterAnims = [];
+          state.scatterLastTime = 0;
+          state.flipAnims = [];
           resetSolvedHover();
           state.solved = Boolean(saved.solved);
 
@@ -1268,6 +1672,7 @@
               y: sg.y,
               angleDeg: sg.angleDeg !== undefined ? sg.angleDeg : ((sg.rot || 0) * 90),
               zIndex: sg.zIndex,
+              faceDown: state.flipEnabled ? Boolean(sg.faceDown) : false,
               pieces: groupPieces,
               localBounds: sg.localBounds
             };
@@ -1277,6 +1682,7 @@
             restoredGroups.push(group);
           }
           state.groups = restoredGroups;
+          state.stackDirty = true;
 
           if (saved.camera) {
             state.camera.x = saved.camera.x;
@@ -1348,7 +1754,7 @@
   });
 
   window.addEventListener('contextmenu', (e) => {
-    if (state.dragGroup || state.isPanning) {
+    if (state.dragGroup || state.isPanning || state.isViewTilting || isViewTilted()) {
       e.preventDefault();
     }
   });
@@ -1357,161 +1763,1434 @@
     return ((toDeg - fromDeg + 540) % 360) - 180;
   }
 
-  function evalScatterAnimPose(anim, now) {
-    const t = Math.max(0, Math.min(1, (now - anim.startTime) / anim.duration));
-    const ease = 1 - Math.pow(1 - t, 3);
-    const curX = anim.prevX + (anim.finalX - anim.prevX) * ease;
-    const curY = anim.prevY + (anim.finalY - anim.prevY) * ease;
-    const deltaDeg = shortestAngleDeltaDeg(anim.prevAngleDeg, anim.finalAngleDeg);
-    const curAngleDeg = normalizeAngleDeg(anim.prevAngleDeg + deltaDeg * ease);
-    const lift = Math.sin(t * Math.PI) * anim.popHeight;
-    const liftScale = 1 + 0.075 * lift;
+  function buildTiltPose(group, visualAngleDeg, hBase, hTip, tiltX, tiltY, supportedInStack, planeInfo) {
+    const tiltMag = Math.min(0.92, Math.hypot(tiltX, tiltY));
+    const worldTiltRad = tiltMag > 0.001 ? Math.atan2(tiltY, tiltX) : 0;
+    const localTiltRad = worldTiltRad - visualAngleDeg * (Math.PI / 180);
+    const hDelta = Math.max(0, hTip - hBase);
+    const lift = Math.max(hBase, (hBase + hTip) * 0.5);
+    const hasHingeTilt = hDelta > 0.02 && tiltMag > 0.02;
+    const baseScale = 1 + 0.068 * hBase;
+    const foreshorten = hasHingeTilt
+      ? Math.max(0.80, 1 - 0.28 * Math.min(1.1, hDelta) * Math.max(0.35, tiltMag))
+      : 1;
+    const tipExpand = hasHingeTilt ? (1 + 0.08 * Math.min(1.2, hDelta)) : 1;
     return {
-      t,
-      x: curX,
-      y: curY,
-      angleDeg: curAngleDeg,
+      x: group.x,
+      y: group.y,
+      angleDeg: visualAngleDeg,
       lift,
-      scaleX: liftScale * (1 - 0.16 * lift * anim.tiltAxisX),
-      scaleY: liftScale * (1 - 0.16 * lift * anim.tiltAxisY)
+      hBase,
+      hTip,
+      hDelta,
+      tiltMag,
+      hasHingeTilt,
+      liftScale: baseScale,
+      scaleX: baseScale * foreshorten * tipExpand,
+      scaleY: baseScale * (hasHingeTilt ? (1 + 0.015 * Math.min(1.2, hDelta)) : 1),
+      tiltX,
+      tiltY,
+      tiltDirRad: localTiltRad,
+      worldTiltRad,
+      supportedInStack: Boolean(supportedInStack),
+      pivX: planeInfo ? planeInfo.pivX : undefined,
+      pivY: planeInfo ? planeInfo.pivY : undefined,
+      zCenter: planeInfo ? planeInfo.zCenter : undefined,
+      slopeWx: planeInfo ? planeInfo.slopeWx : undefined,
+      slopeWy: planeInfo ? planeInfo.slopeWy : undefined
     };
   }
 
-  function settleScatterAnimForGroup(group, now) {
-    for (let i = state.scatterAnims.length - 1; i >= 0; i--) {
-      const anim = state.scatterAnims[i];
-      if (anim.group === group) {
-        const pose = evalScatterAnimPose(anim, now);
-        group.x = pose.x;
-        group.y = pose.y;
-        group.angleDeg = pose.angleDeg;
-        state.scatterAnims.splice(i, 1);
+  function evalScatterAnimPose(body) {
+    const visualAngleDeg = normalizeAngleDeg(body.group.angleDeg + (body.wobbleDeg || 0));
+    const hBase = Math.max(0, body.z);
+    const hTip = Math.max(hBase, body.tipZ || hBase);
+    return buildTiltPose(
+      body.group,
+      visualAngleDeg,
+      hBase,
+      hTip,
+      body.tiltX,
+      body.tiltY,
+      Boolean(body.supportedByDrag || body.supportedByCover)
+    );
+  }
+
+  function evalRestSurfaceZAtPoint(lower, wx, wy, lowerBounds, layerThickness) {
+    const rp = lower.restPose;
+    if (!rp) return layerThickness;
+    if (rp.slopeWx !== undefined) {
+      const zBottom = Math.max(0, rp.zCenter + rp.slopeWx * (wx - rp.pivX) + rp.slopeWy * (wy - rp.pivY));
+      return Math.min(4.5, zBottom + layerThickness);
+    }
+    if (!rp.hasHingeTilt || rp.hDelta <= 0.005) {
+      return Math.min(4.5, rp.hBase + layerThickness);
+    }
+    const cx = (lowerBounds.minX + lowerBounds.maxX) / 2;
+    const cy = (lowerBounds.minY + lowerBounds.maxY) / 2;
+    const halfSpan = Math.max(12, 0.5 * (
+      Math.abs(Math.cos(rp.worldTiltRad)) * (lowerBounds.maxX - lowerBounds.minX) +
+      Math.abs(Math.sin(rp.worldTiltRad)) * (lowerBounds.maxY - lowerBounds.minY)
+    ));
+    const proj = (wx - cx) * Math.cos(rp.worldTiltRad) + (wy - cy) * Math.sin(rp.worldTiltRad);
+    const frac = Math.max(0, Math.min(1, (proj + halfSpan) / (2 * halfSpan)));
+    const localZ = rp.hBase + rp.hDelta * frac;
+    return Math.min(4.5, localZ + layerThickness);
+  }
+
+  function updateRestingPileSupport() {
+    if (!state.puzzle || !state.groups.length) return;
+    if (state.solved) {
+      for (let i = 0; i < state.groups.length; i++) {
+        state.groups[i].restPose = null;
       }
+      return;
+    }
+
+    const n = state.groups.length;
+    if (n > 400) {
+      for (let i = 0; i < n; i++) {
+        state.groups[i].restPose = null;
+      }
+      return;
+    }
+    const avgCell = state.puzzle.avgCellSize || 80;
+    const cellSize = Math.max(24, avgCell * 1.45);
+    const CARD_LAYER_Z = 0.28;
+    const grid = new Map();
+    const boundsList = new Array(n);
+    const useFineSamples = n <= 250;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    try {
+      for (let i = 0; i < n; i++) {
+        const g = state.groups[i];
+        const gb = getGroupWorldBounds(g);
+        boundsList[i] = gb;
+
+        if (g === state.dragGroup) {
+          g.restPose = null;
+          continue;
+        }
+
+        const gx0 = Math.floor(gb.minX / cellSize);
+        const gx1 = Math.floor(gb.maxX / cellSize);
+        const gy0 = Math.floor(gb.minY / cellSize);
+        const gy1 = Math.floor(gb.maxY / cellSize);
+
+        // Gather lower overlapping groups from spatial hash cells
+        const lowers = [];
+        const seen = new Set();
+        for (let gx = gx0; gx <= gx1; gx++) {
+          for (let gy = gy0; gy <= gy1; gy++) {
+            const key = (gx + 50000) * 100000 + (gy + 50000);
+            const cell = grid.get(key);
+            if (!cell) continue;
+            for (let k = 0; k < cell.length; k++) {
+              const li = cell[k];
+              if (seen.has(li)) continue;
+              seen.add(li);
+              const lb = boundsList[li];
+              if (
+                lb.maxX > gb.minX + 1.5 && lb.minX < gb.maxX - 1.5 &&
+                lb.maxY > gb.minY + 1.5 && lb.minY < gb.maxY - 1.5
+              ) {
+                lowers.push(li);
+              }
+            }
+          }
+        }
+
+        if (!lowers.length) {
+          g.restPose = null;
+        } else {
+          const gw = gb.maxX - gb.minX;
+          const gh = gb.maxY - gb.minY;
+          const gcx = (gb.minX + gb.maxX) / 2;
+          const gcy = (gb.minY + gb.maxY) / 2;
+
+          // Sample heightfield points inside g's silhouette AND exact pairwise AABB overlaps
+          const sampleCoords = [];
+          const gridSteps = useFineSamples ? [0.08, 0.29, 0.5, 0.71, 0.92] : [0.15, 0.5, 0.85];
+          for (let r = 0; r < gridSteps.length; r++) {
+            const py = gb.minY + gh * gridSteps[r];
+            for (let c = 0; c < gridSteps.length; c++) {
+              const px = gb.minX + gw * gridSteps[c];
+              if (isWorldPointInGroup(g, px, py)) {
+                sampleCoords.push({ x: px, y: py });
+              }
+            }
+          }
+          const maxPieceCenters = Math.min(g.pieces.length, 6);
+          for (let pc = 0; pc < maxPieceCenters; pc++) {
+            const p = g.pieces[pc];
+            sampleCoords.push(localToWorld(g, p.centerX, p.centerY));
+          }
+          const overlapSteps = [0.12, 0.37, 0.63, 0.88];
+          for (let l = 0; l < lowers.length; l++) {
+            const li = lowers[l];
+            const lb = boundsList[li];
+            const ix0 = Math.max(gb.minX, lb.minX);
+            const iy0 = Math.max(gb.minY, lb.minY);
+            const ix1 = Math.min(gb.maxX, lb.maxX);
+            const iy1 = Math.min(gb.maxY, lb.maxY);
+            const iw = ix1 - ix0;
+            const ih = iy1 - iy0;
+            if (iw <= 1.5 || ih <= 1.5) continue;
+            const lowerGroup = state.groups[li];
+            for (let r = 0; r < overlapSteps.length; r++) {
+              const py = iy0 + ih * overlapSteps[r];
+              for (let c = 0; c < overlapSteps.length; c++) {
+                const px = ix0 + iw * overlapSteps[c];
+                if (isWorldPointInGroup(g, px, py) && isWorldPointInGroup(lowerGroup, px, py)) {
+                  sampleCoords.push({ x: px, y: py });
+                }
+              }
+            }
+          }
+          if (!sampleCoords.length && g.pieces.length) {
+            const wp = localToWorld(g, g.pieces[0].centerX, g.pieces[0].centerY);
+            sampleCoords.push(wp);
+          }
+
+          let hMin = Infinity;
+          let hMax = 0;
+          let sumZ = 0;
+          let sumX = 0;
+          let sumY = 0;
+          let bestZPt = null;
+          const zs = new Array(sampleCoords.length);
+
+          for (let s = 0; s < sampleCoords.length; s++) {
+            const pt = sampleCoords[s];
+            let maxAtPt = 0;
+            for (let l = 0; l < lowers.length; l++) {
+              const li = lowers[l];
+              const lb = boundsList[li];
+              if (pt.x < lb.minX || pt.x > lb.maxX || pt.y < lb.minY || pt.y > lb.maxY) continue;
+              const lowerGroup = state.groups[li];
+              if (isWorldPointInGroup(lowerGroup, pt.x, pt.y)) {
+                const surfZ = evalRestSurfaceZAtPoint(lowerGroup, pt.x, pt.y, lb, CARD_LAYER_Z);
+                if (surfZ > maxAtPt) maxAtPt = surfZ;
+              }
+            }
+            zs[s] = maxAtPt;
+            if (maxAtPt < hMin) hMin = maxAtPt;
+            if (maxAtPt > hMax) {
+              hMax = maxAtPt;
+              bestZPt = pt;
+            }
+            sumZ += maxAtPt;
+            sumX += pt.x;
+            sumY += pt.y;
+          }
+
+          if (hMax <= 0.005 || !sampleCoords.length) {
+            g.restPose = null;
+          } else {
+            const count = sampleCoords.length;
+            const meanZ = sumZ / count;
+            const meanX = sumX / count;
+            const meanY = sumY / count;
+            let gradX = 0;
+            let gradY = 0;
+            for (let s = 0; s < count; s++) {
+              const dz = zs[s] - meanZ;
+              gradX += (sampleCoords[s].x - meanX) * dz;
+              gradY += (sampleCoords[s].y - meanY) * dz;
+            }
+            let gradLen = Math.hypot(gradX, gradY);
+            let dirX = 0;
+            let dirY = 0;
+            if (gradLen > 1e-4) {
+              dirX = gradX / gradLen;
+              dirY = gradY / gradLen;
+            } else if (bestZPt && (hMax - hMin) > 0.01) {
+              const dx = bestZPt.x - meanX;
+              const dy = bestZPt.y - meanY;
+              const dl = Math.hypot(dx, dy);
+              if (dl > 1) {
+                dirX = dx / dl;
+                dirY = dy / dl;
+              }
+            }
+
+            let hBase = hMax;
+            let hTip = hMax;
+            let zCenter = hMax;
+            let slopeWx = 0;
+            let slopeWy = 0;
+
+            if (hMin < hMax - 0.02 && Math.hypot(dirX, dirY) > 0.5) {
+              let uMin = Infinity;
+              let uMax = -Infinity;
+              let uPiv = Infinity;
+              let minHighU = Infinity;
+              let maxHighU = -Infinity;
+              const us = new Array(count);
+              for (let s = 0; s < count; s++) {
+                const u = (sampleCoords[s].x - meanX) * dirX + (sampleCoords[s].y - meanY) * dirY;
+                us[s] = u;
+                if (u < uMin) uMin = u;
+                if (u > uMax) uMax = u;
+                if (zs[s] >= hMax - 0.02 && u < uPiv) uPiv = u;
+                if (zs[s] >= hMax * 0.72) {
+                  if (u < minHighU) minHighU = u;
+                  if (u > maxHighU) maxHighU = u;
+                }
+              }
+
+              const span = Math.max(avgCell, uMax - uMin);
+              const spanCenterBridge = minHighU < -span * 0.12 && maxHighU > span * 0.12;
+              if (!spanCenterBridge && Number.isFinite(uPiv) && (uPiv - uMin) > 4) {
+                const slabWorldEst = Math.max(3.6, Math.min(4.0, avgCell * 0.036) * 1.65);
+                const maxPhysicalSlope = (0.85 * CARD_LAYER_Z) / slabWorldEst;
+                let slope = Math.min(
+                  maxPhysicalSlope,
+                  (hMax - Math.max(0, hMin)) / Math.max(avgCell * 0.25, uPiv - uMin)
+                );
+                for (let s = 0; s < count; s++) {
+                  if (us[s] < uPiv - 1.5) {
+                    const bound = (hMax - zs[s]) / (uPiv - us[s]);
+                    if (bound < slope) slope = bound;
+                  }
+                }
+                if (uMax > uPiv + 2 && slope > 0) {
+                  const maxTipRise = Math.max(CARD_LAYER_Z * 2.0, hMax * 1.35);
+                  const maxTipSlope = maxTipRise / (uMax - uPiv);
+                  if (maxTipSlope < slope) slope = maxTipSlope;
+                }
+                slope = Math.max(0, slope);
+                zCenter = Math.max(0, hMax - slope * uPiv);
+                hBase = Math.max(0, zCenter + slope * uMin);
+                hTip = Math.max(hBase, zCenter + slope * uMax);
+                slopeWx = dirX * slope;
+                slopeWy = dirY * slope;
+              }
+            }
+
+            const tiltMag = (hTip - hBase) > 0.01 ? Math.min(0.88, (hTip - hBase) * 0.98) : 0;
+            g.restPose = buildTiltPose(
+              g,
+              g.angleDeg,
+              hBase,
+              hTip,
+              dirX * tiltMag,
+              dirY * tiltMag,
+              true,
+              { pivX: meanX, pivY: meanY, zCenter, slopeWx, slopeWy }
+            );
+          }
+        }
+
+        // Insert current group into spatial grid for higher groups
+        for (let gx = gx0; gx <= gx1; gx++) {
+          for (let gy = gy0; gy <= gy1; gy++) {
+            const key = (gx + 50000) * 100000 + (gy + 50000);
+            let cell = grid.get(key);
+            if (!cell) {
+              cell = [];
+              grid.set(key, cell);
+            }
+            cell.push(i);
+          }
+        }
+      }
+    } finally {
+      ctx.restore();
     }
   }
 
-  function groupsVisiblyOverlap(groupA, boundsA, groupB, boundsB) {
+  function evalFlipAnimPose(anim, now) {
+    const t = Math.max(0, Math.min(1, (now - anim.startTime) / anim.duration));
+    const u = anim.quickStart
+      ? (1 - Math.pow(1 - t, 2.35))
+      : (t < 0.5 ? 2.6 * t * t : 1 - Math.pow(-2 * t + 2, 2.2) / 2);
+    const theta = anim.startTheta + (anim.targetTheta - anim.startTheta) * u;
+    const rawCos = Math.cos(theta);
+    const absCos = Math.abs(rawCos);
+    const signedScaleX = (rawCos >= 0 ? 1 : -1) * Math.max(0.08, absCos);
+    const edgeFactor = Math.abs(Math.sin(theta));
+    const lift = Math.sin(u * Math.PI);
+    const liftScale = 1 + 0.14 * lift;
+    const visualFaceDown = rawCos < 0;
+    return {
+      t,
+      theta,
+      scaleWidth: Math.max(0.08, absCos),
+      signedScaleX,
+      edgeFactor,
+      lift,
+      liftScale,
+      visualFaceDown
+    };
+  }
+
+  function startGroupFlip(group, fromFaceDown, toFaceDown, duration = 340) {
+    if (!group) return;
+    const now = performance.now();
+    let startTheta = fromFaceDown ? Math.PI : 0;
+    for (let i = state.flipAnims.length - 1; i >= 0; i--) {
+      if (state.flipAnims[i].group === group) {
+        startTheta = evalFlipAnimPose(state.flipAnims[i], now).theta;
+        state.flipAnims.splice(i, 1);
+      }
+    }
+    const targetTheta = toFaceDown ? Math.PI : 0;
+    group.faceDown = Boolean(toFaceDown);
+    state.flipAnims.push({
+      group,
+      startTheta,
+      targetTheta,
+      quickStart: !toFaceDown,
+      startTime: now,
+      duration,
+      hitGroupIds: new Set()
+    });
+    state.needsRender = true;
+  }
+
+  function settleScatterAnimForGroup(group) {
+    for (let i = state.scatterAnims.length - 1; i >= 0; i--) {
+      const body = state.scatterAnims[i];
+      if (body.group === group) {
+        state.scatterAnims.splice(i, 1);
+      }
+    }
+    if (!state.scatterAnims.length) {
+      state.scatterLastTime = 0;
+    }
+  }
+
+  function findOverlapContact(groupA, boundsA, groupB, boundsB) {
     const ix0 = Math.max(boundsA.minX, boundsB.minX);
     const iy0 = Math.max(boundsA.minY, boundsB.minY);
     const ix1 = Math.min(boundsA.maxX, boundsB.maxX);
     const iy1 = Math.min(boundsA.maxY, boundsB.maxY);
     const ow = ix1 - ix0;
     const oh = iy1 - iy0;
-    if (ow <= 6 || oh <= 6) return false;
+    if (ow <= 1.5 || oh <= 1.5) return null;
 
-    const cols = Math.max(5, Math.min(12, Math.ceil(ow / 8)));
-    const rows = Math.max(5, Math.min(12, Math.ceil(oh / 8)));
+    const cols = Math.max(5, Math.min(11, Math.ceil(ow / 7)));
+    const rows = Math.max(5, Math.min(11, Math.ceil(oh / 7)));
     const stepX = ow / cols;
     const stepY = oh / rows;
+
+    let sumX = 0;
+    let sumY = 0;
+    let hits = 0;
 
     for (let r = 0; r < rows; r++) {
       const wy = iy0 + (r + 0.5) * stepY;
       for (let c = 0; c < cols; c++) {
         const wx = ix0 + (c + 0.5) * stepX;
         if (isWorldPointInGroup(groupA, wx, wy) && isWorldPointInGroup(groupB, wx, wy)) {
-          return true;
+          sumX += wx;
+          sumY += wy;
+          hits++;
         }
       }
     }
-    return false;
+    if (hits === 0) return null;
+    return {
+      hits,
+      cx: sumX / hits,
+      cy: sumY / hits,
+      ratio: hits / (cols * rows)
+    };
   }
 
-  function nudgeOverlappingGroupsOnPickup(pickedGroup) {
-    if (!state.puzzle || state.solved || !pickedGroup) return;
+  function groupsVisiblyOverlap(groupA, boundsA, groupB, boundsB) {
+    return Boolean(findOverlapContact(groupA, boundsA, groupB, boundsB));
+  }
+
+  function ensurePhysicsBody(group, lockedPosition, chainDepth = 0) {
+    for (let i = 0; i < state.scatterAnims.length; i++) {
+      if (state.scatterAnims[i].group === group) {
+        const existing = state.scatterAnims[i];
+        if (lockedPosition) existing.lockedPosition = true;
+        existing.chainDepth = Math.min(existing.chainDepth, chainDepth);
+        return existing;
+      }
+    }
+    const rp = group.restPose;
+    const body = {
+      group,
+      vx: 0,
+      vy: 0,
+      vAngleDeg: 0,
+      wobbleDeg: 0,
+      vWobbleDeg: 0,
+      z: rp ? rp.hBase : 0,
+      vz: 0,
+      tipZ: rp ? rp.hTip : 0,
+      vTipZ: 0,
+      tiltX: rp ? rp.tiltX : 0,
+      tiltY: rp ? rp.tiltY : 0,
+      vTiltX: 0,
+      vTiltY: 0,
+      bounces: 0,
+      chainDepth,
+      lockedPosition: Boolean(lockedPosition),
+      canRotate: Boolean(state.rotationEnabled && !lockedPosition && group.pieces.length < 4 && !isLargeUprightGroup(group)),
+      minZFloor: group.zIndex,
+      hitCooldowns: new Map()
+    };
+    state.scatterAnims.push(body);
+    return body;
+  }
+
+  function pruneDragCoverGroups() {
+    if (!state.dragGroup || !state.dragCoverGroups.length) return;
+    const dragBounds = getGroupWorldBounds(state.dragGroup);
+    const remaining = [];
+    const remainingBounds = [];
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    try {
+      // Iterate in ascending zIndex order; keep cg if it overlaps dragGroup OR any kept lower cover group
+      for (let i = 0; i < state.dragCoverGroups.length; i++) {
+        const cg = state.dragCoverGroups[i];
+        if (!cg || cg === state.dragGroup || state.groups.indexOf(cg) === -1) continue;
+        const cgBounds = getGroupWorldBounds(cg);
+        let keep = groupsVisiblyOverlap(state.dragGroup, dragBounds, cg, cgBounds);
+        if (!keep) {
+          for (let k = 0; k < remaining.length; k++) {
+            if (groupsVisiblyOverlap(remaining[k], remainingBounds[k], cg, cgBounds)) {
+              keep = true;
+              break;
+            }
+          }
+        }
+        if (keep) {
+          remaining.push(cg);
+          remainingBounds.push(cgBounds);
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+    state.dragCoverGroups = remaining;
+  }
+
+  function stepPickupPhysics(now) {
+    if (!state.puzzle || state.solved || (!state.scatterAnims.length && !state.flipAnims.length)) {
+      state.scatterLastTime = 0;
+      return;
+    }
+
+    const dt = state.scatterLastTime
+      ? Math.min(0.033, Math.max(0.002, (now - state.scatterLastTime) / 1000))
+      : 0.016;
+    state.scatterLastTime = now;
+
+    if (now - state.dragPrevTime > 45) {
+      const velDecay = Math.exp(-12 * dt);
+      state.dragWorldVel.x *= velDecay;
+      state.dragWorldVel.y *= velDecay;
+    }
+
+    const avgCell = state.puzzle.avgCellSize || 80;
+    const halfCell = Math.max(12, avgCell * 0.5);
+    const bodyMap = new Map();
+    for (let i = 0; i < state.scatterAnims.length; i++) {
+      bodyMap.set(state.scatterAnims[i].group.id, state.scatterAnims[i]);
+    }
+
+    // 0. Flip sweep collisions: a piece flipping 180° swings high up and knocks overlapping/adjacent pieces aside
+    if (state.flipAnims.length) {
+      const coverSetFlip = state.dragCoverGroups.length ? new Set(state.dragCoverGroups) : null;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      try {
+        for (let fi = 0; fi < state.flipAnims.length; fi++) {
+          const fa = state.flipAnims[fi];
+          const fp = evalFlipAnimPose(fa, now);
+          if (fp.t >= 0.78 || fp.edgeFactor < 0.16) continue;
+          const fGroup = fa.group;
+          const fb = getGroupWorldBounds(fGroup);
+          const fCx = (fb.minX + fb.maxX) / 2;
+          const fCy = (fb.minY + fb.maxY) / 2;
+          const pad = avgCell * (0.24 + 0.14 * fp.edgeFactor);
+          const fHalfSpan = Math.max(fb.maxX - fb.minX, fb.maxY - fb.minY) * 0.5;
+
+          for (let gi = 0; gi < state.groups.length; gi++) {
+            const other = state.groups[gi];
+            if (other === fGroup || other === state.dragGroup) continue;
+            if (fa.hitGroupIds && fa.hitGroupIds.has(other.id)) continue;
+
+            const ob = getGroupWorldBounds(other);
+            if (
+              ob.maxX < fb.minX - pad || ob.minX > fb.maxX + pad ||
+              ob.maxY < fb.minY - pad || ob.minY > fb.maxY + pad
+            ) {
+              continue;
+            }
+
+            // If dragging/flipping a buried piece, don't launch pieces lying deep underneath it
+            const directContact = findOverlapContact(fGroup, fb, other, ob);
+            if (
+              fGroup === state.dragGroup &&
+              (!coverSetFlip || !coverSetFlip.has(other)) &&
+              other.zIndex < state.dragOrigZ &&
+              directContact &&
+              directContact.ratio >= 0.30
+            ) {
+              continue;
+            }
+
+            const ocx = (ob.minX + ob.maxX) / 2;
+            const ocy = (ob.minY + ob.maxY) / 2;
+            const oHalfSpan = Math.max(ob.maxX - ob.minX, ob.maxY - ob.minY) * 0.5;
+            const centerDist = Math.hypot(ocx - fCx, ocy - fCy);
+            if (!directContact && centerDist > fHalfSpan + oHalfSpan + pad * 0.5) continue;
+
+            if (fa.hitGroupIds) fa.hitGroupIds.add(other.id);
+
+            let nx = ocx - fCx;
+            let ny = ocy - fCy;
+            let nLen = Math.hypot(nx, ny);
+            if (nLen < 3) {
+              const randA = Math.random() * Math.PI * 2;
+              nx = Math.cos(randA);
+              ny = Math.sin(randA);
+            } else {
+              nx /= nLen;
+              ny /= nLen;
+            }
+
+            const canDisplace = other.pieces.length < 4 && !isLargeUprightGroup(other);
+            const oBody = ensurePhysicsBody(other, !canDisplace, 0);
+            bodyMap.set(other.id, oBody);
+
+            if (canDisplace) {
+              const invMass = 1 / (0.85 + 0.45 * (other.pieces.length - 1));
+              const maxRange = fHalfSpan + oHalfSpan + pad;
+              const proximity = Math.max(0.25, 1 - (centerDist / Math.max(1, maxRange)) * 0.65);
+              const slapSpeed = avgCell * (0.95 + 0.45 * fp.edgeFactor) * proximity * invMass;
+              oBody.vx += nx * slapSpeed;
+              oBody.vy += ny * slapSpeed;
+              oBody.vz = Math.max(oBody.vz, (2.6 + 1.2 * fp.edgeFactor) * proximity);
+              oBody.tipZ = Math.max(oBody.tipZ, 0.72 * proximity);
+              oBody.vTipZ = Math.max(oBody.vTipZ, 1.8 * proximity);
+              oBody.vTiltX += -nx * 1.2 * proximity;
+              oBody.vTiltY += -ny * 1.2 * proximity;
+              if (oBody.canRotate) {
+                const contactX = directContact ? directContact.cx : (fCx + nx * fHalfSpan * 0.6);
+                const contactY = directContact ? directContact.cy : (fCy + ny * fHalfSpan * 0.6);
+                const tau = ((contactX - ocx) * ny - (contactY - ocy) * nx) / halfCell;
+                const spinDir = Math.abs(tau) > 0.15 ? tau : (Math.random() < 0.5 ? -0.6 : 0.6);
+                oBody.vAngleDeg = Math.max(-185, Math.min(185, oBody.vAngleDeg + spinDir * 120 * invMass));
+              }
+              if (state.flipEnabled && other.pieces.length === 1 && !other.faceDown && directContact && directContact.ratio > 0.45) {
+                if (Math.random() < 0.16) {
+                  startGroupFlip(other, false, true, 390);
+                }
+              }
+            } else {
+              oBody.vTipZ = Math.max(oBody.vTipZ, 2.4);
+              oBody.tipZ = Math.max(oBody.tipZ, 0.85);
+              oBody.vTiltX += -nx * 1.8;
+              oBody.vTiltY += -ny * 1.8;
+            }
+          }
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+
+    // 1. Live support, 3D tilt, and drag-friction coupling while dragGroup is under cover groups
+    for (let i = 0; i < state.scatterAnims.length; i++) {
+      state.scatterAnims[i].supportedByDrag = false;
+      state.scatterAnims[i].supportedByCover = false;
+    }
+
+    if (state.dragGroup && state.dragCoverGroups.length) {
+      const dragBounds = getGroupWorldBounds(state.dragGroup);
+      const dragCx = (dragBounds.minX + dragBounds.maxX) / 2;
+      const dragCy = (dragBounds.minY + dragBounds.maxY) / 2;
+      const dragSpeed = Math.hypot(state.dragWorldVel.x, state.dragWorldVel.y);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      try {
+        for (let i = 0; i < state.dragCoverGroups.length; i++) {
+          const cg = state.dragCoverGroups[i];
+          const body = bodyMap.get(cg.id);
+          if (!body) continue;
+          const cb = getGroupWorldBounds(cg);
+          const ocx = (cb.minX + cb.maxX) / 2;
+          const ocy = (cb.minY + cb.maxY) / 2;
+          const contact = findOverlapContact(state.dragGroup, dragBounds, cg, cb);
+
+          if (!contact) {
+            // Check if cg is stacked on top of an earlier active cover piece in dragCoverGroups
+            let lowerCover = null;
+            let lowerContact = null;
+            for (let k = i - 1; k >= 0; k--) {
+              const lc = state.dragCoverGroups[k];
+              const lb = getGroupWorldBounds(lc);
+              const lHit = findOverlapContact(lc, lb, cg, cb);
+              if (lHit) {
+                lowerCover = lc;
+                lowerContact = lHit;
+                break;
+              }
+            }
+            if (!lowerCover || !lowerContact) continue;
+            const lowerBody = bodyMap.get(lowerCover.id);
+            const lowerTip = lowerBody ? Math.max(lowerBody.z, lowerBody.tipZ) : 0.6;
+            body.supportedByCover = true;
+            body.chainDepth = 0;
+            const leverX = lowerContact.cx - ocx;
+            const leverY = lowerContact.cy - ocy;
+            const leverLen = Math.hypot(leverX, leverY);
+            const targetBaseZ = lowerContact.ratio > 0.65 ? lowerTip * 0.7 : 0;
+            const targetTipZ = lowerTip + 0.28;
+            body.z += (targetBaseZ - body.z) * Math.min(1, 14 * dt);
+            body.tipZ += (targetTipZ - body.tipZ) * Math.min(1, 14 * dt);
+            body.vz = 0;
+            body.vTipZ = 0;
+            if (leverLen > 2) {
+              const tx = (leverX / leverLen) * 0.45;
+              const ty = (leverY / leverLen) * 0.45;
+              body.tiltX += (tx - body.tiltX) * Math.min(1, 14 * dt);
+              body.tiltY += (ty - body.tiltY) * Math.min(1, 14 * dt);
+            }
+            if (!body.lockedPosition && lowerBody) {
+              body.vx += (lowerBody.vx - body.vx) * Math.min(1, 4.5 * dt);
+              body.vy += (lowerBody.vy - body.vy) * Math.min(1, 4.5 * dt);
+            }
+            continue;
+          }
+
+          body.supportedByDrag = true;
+          body.chainDepth = 0;
+          const leverX = contact.cx - ocx;
+          const leverY = contact.cy - ocy;
+          const leverLen = Math.hypot(leverX, leverY);
+
+          // Keep resting edge anchored on the table (z=0) unless piece sits mostly atop higher dragGroup
+          const targetBaseZ = contact.ratio > 0.65
+            ? ((contact.ratio - 0.65) / 0.35) * 0.78
+            : 0;
+          const targetTipZ = body.lockedPosition
+            ? (0.96 + 0.22 * contact.ratio)
+            : (0.90 + 0.22 * contact.ratio);
+          body.z += (targetBaseZ - body.z) * Math.min(1, 14 * dt);
+          body.tipZ += (targetTipZ - body.tipZ) * Math.min(1, 14 * dt);
+          body.vz = 0;
+          body.vTipZ = 0;
+
+          // Live 3D tilt edge tracks where dragGroup supports underneath cg
+          const tiltScale = body.lockedPosition ? 0.65 : 0.48;
+          let tx = 0;
+          let ty = 0;
+          if (leverLen > 2) {
+            tx = (leverX / leverLen) * tiltScale;
+            ty = (leverY / leverLen) * tiltScale;
+          } else {
+            tx = tiltScale * 0.65;
+            ty = tiltScale * 0.35;
+          }
+          body.tiltX += (tx - body.tiltX) * Math.min(1, 14 * dt);
+          body.tiltY += (ty - body.tiltY) * Math.min(1, 14 * dt);
+
+          // Interactive motion response ONLY when dragGroup actually moves
+          if (dragSpeed > 8) {
+            const dropFloorZ = body.group.restPose ? body.group.restPose.hBase : 0;
+      if (body.isDropAnim && body.z <= dropFloorZ + 0.35 && !body.dropCollided) {
+        body.dropCollided = true;
+        if (state.groups.length <= 400) {
+          state.stackDirty = true;
+        }
+        if (!body.lockedPosition && state.groups.length <= 400) {
+          const gIdx = state.groups.indexOf(body.group);
+          const aBounds = getGroupWorldBounds(body.group);
+          const aCx = (aBounds.minX + aBounds.maxX) * 0.5;
+          const aCy = (aBounds.minY + aBounds.maxY) * 0.5;
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          try {
+            for (let gi = 0; gi < gIdx; gi++) {
+              const lower = state.groups[gi];
+              if (lower === state.dragGroup) continue;
+              const lBounds = getGroupWorldBounds(lower);
+              if (
+                lBounds.maxX < aBounds.minX || lBounds.minX > aBounds.maxX ||
+                lBounds.maxY < aBounds.minY || lBounds.minY > aBounds.maxY
+              ) {
+                continue;
+              }
+              const hit = findOverlapContact(body.group, aBounds, lower, lBounds);
+              if (!hit) continue;
+              let dx = aCx - hit.cx;
+              let dy = aCy - hit.cy;
+              let dl = Math.hypot(dx, dy);
+              if (dl < 2) {
+                const ang = Math.random() * Math.PI * 2;
+                dx = Math.cos(ang);
+                dy = Math.sin(ang);
+                dl = 1;
+              }
+              const nx = dx / dl;
+              const ny = dy / dl;
+              const slideSpeed = avgCell * (0.55 + 0.55 * hit.ratio);
+              body.vx += nx * slideSpeed;
+              body.vy += ny * slideSpeed;
+              body.vTiltX += -nx * 1.4;
+              body.vTiltY += -ny * 1.4;
+              if (body.canRotate) {
+                body.vAngleDeg += (Math.random() - 0.5) * 90;
+              }
+              break;
+            }
+          } finally {
+            ctx.restore();
+          }
+        }
+      }
+
+      if (!body.lockedPosition) {
+              const pieceCount = cg.pieces.length;
+              const invMass = 1 / (0.85 + 0.45 * (pieceCount - 1));
+
+              // Relative velocity between moving bottom piece and resting top piece
+              const relVx = state.dragWorldVel.x - body.vx;
+              const relVy = state.dragWorldVel.y - body.vy;
+
+              // Sliding friction at the contact patch (table resists motion strongly so pieces don't float away)
+              const frictionGain = Math.min(0.85, 0.28 + 0.55 * contact.ratio) * invMass;
+              body.vx += relVx * frictionGain * dt * 2.4;
+              body.vy += relVy * frictionGain * dt * 2.4;
+
+              if (body.canRotate) {
+                // Torque = r x F_friction where r = (contact - center) and F is along relVel
+                const dragTau = (leverX * relVy - leverY * relVx) / halfCell;
+                const spinPush = Math.max(-180, Math.min(180, dragTau * 0.75 * invMass));
+                body.vAngleDeg += spinPush * dt;
+              }
+
+              // Wedge push applies when moving piece pushes INTO/UNDER cg (not when pulling cleanly away)
+              let outX = ocx - dragCx;
+              let outY = ocy - dragCy;
+              let outLen = Math.hypot(outX, outY);
+              if (outLen < 3) {
+                outX = -state.dragWorldVel.y / dragSpeed;
+                outY = state.dragWorldVel.x / dragSpeed;
+              } else {
+                outX /= outLen;
+                outY /= outLen;
+              }
+              const intoDot = Math.max(0, (state.dragWorldVel.x * outX + state.dragWorldVel.y * outY) / dragSpeed);
+              const wedgeAccel = Math.min(dragSpeed * (0.28 + 1.35 * intoDot), avgCell * 4.2) * invMass;
+              body.vx += outX * wedgeAccel * dt;
+              body.vy += outY * wedgeAccel * dt;
+
+              // Rapid drag pull under a perched single piece can tip it cleanly upside down
+              if (
+                state.flipEnabled &&
+                pieceCount === 1 &&
+                !cg.faceDown &&
+                dragSpeed > avgCell * 4.5 &&
+                contact.ratio >= 0.25 &&
+                contact.ratio <= 0.72 &&
+                Math.hypot(body.tiltX, body.tiltY) > 0.35 &&
+                (!body.flipCheckCooldown || now > body.flipCheckCooldown)
+              ) {
+                body.flipCheckCooldown = now + 260;
+                if (Math.random() < 0.18) {
+                  startGroupFlip(cg, false, true, 390);
+                  body.vz = Math.max(body.vz, 3.0);
+                }
+              }
+            } else if (!isLargeUprightGroup(cg)) {
+              const dragTau = (leverX * state.dragWorldVel.y - leverY * state.dragWorldVel.x) / halfCell;
+              body.vWobbleDeg += Math.max(-75, Math.min(75, dragTau * 0.35)) * dt;
+            }
+          }
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+
+    // 2. Integrate ballistic Z-hop (when unsupported), tilt spring, air/table friction, and angular spin
+    const G_Z = 16.5;
+    for (let i = 0; i < state.scatterAnims.length; i++) {
+      const body = state.scatterAnims[i];
+
+      if (!body.supportedByDrag && !body.supportedByCover) {
+        const rp = body.group.restPose;
+        const floorZ = rp ? rp.hBase : 0;
+        const floorTipZ = rp ? rp.hTip : 0;
+
+        body.vz -= G_Z * dt;
+        body.z += body.vz * dt;
+        if (body.z <= floorZ) {
+          if (body.vz < -1.6 && body.bounces < 1) {
+            body.z = floorZ;
+            body.vz = -body.vz * 0.24;
+            body.bounces++;
+            body.vTiltX += (Math.random() - 0.5) * 0.45;
+            body.vTiltY += (Math.random() - 0.5) * 0.45;
+          } else {
+            body.z = floorZ;
+            body.vz = 0;
+          }
+        }
+        body.vTipZ -= G_Z * dt;
+        body.tipZ += body.vTipZ * dt;
+        if (body.tipZ <= Math.max(body.z, floorTipZ)) {
+          const tipTarget = Math.max(body.z, floorTipZ);
+          if (body.vTipZ < -1.6 && body.bounces < 1) {
+            body.tipZ = tipTarget;
+            body.vTipZ = -body.vTipZ * 0.24;
+            body.bounces++;
+          } else {
+            body.tipZ = tipTarget;
+            body.vTipZ = 0;
+          }
+        }
+      }
+
+      const dropFloorZ = body.group.restPose ? body.group.restPose.hBase : 0;
+      if (body.isDropAnim && body.z <= dropFloorZ + 0.35 && !body.dropCollided) {
+        body.dropCollided = true;
+        if (state.groups.length <= 400) {
+          state.stackDirty = true;
+        }
+        if (!body.lockedPosition && state.groups.length <= 400) {
+          const gIdx = state.groups.indexOf(body.group);
+          const aBounds = getGroupWorldBounds(body.group);
+          const aCx = (aBounds.minX + aBounds.maxX) * 0.5;
+          const aCy = (aBounds.minY + aBounds.maxY) * 0.5;
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          try {
+            for (let gi = 0; gi < gIdx; gi++) {
+              const lower = state.groups[gi];
+              if (lower === state.dragGroup) continue;
+              const lBounds = getGroupWorldBounds(lower);
+              if (
+                lBounds.maxX < aBounds.minX || lBounds.minX > aBounds.maxX ||
+                lBounds.maxY < aBounds.minY || lBounds.minY > aBounds.maxY
+              ) {
+                continue;
+              }
+              const hit = findOverlapContact(body.group, aBounds, lower, lBounds);
+              if (!hit) continue;
+              let dx = aCx - hit.cx;
+              let dy = aCy - hit.cy;
+              let dl = Math.hypot(dx, dy);
+              if (dl < 2) {
+                const ang = Math.random() * Math.PI * 2;
+                dx = Math.cos(ang);
+                dy = Math.sin(ang);
+                dl = 1;
+              }
+              const nx = dx / dl;
+              const ny = dy / dl;
+              const slideSpeed = avgCell * (0.55 + 0.55 * hit.ratio);
+              body.vx += nx * slideSpeed;
+              body.vy += ny * slideSpeed;
+              body.vTiltX += -nx * 1.4;
+              body.vTiltY += -ny * 1.4;
+              if (body.canRotate) {
+                body.vAngleDeg += (Math.random() - 0.5) * 90;
+              }
+              break;
+            }
+          } finally {
+            ctx.restore();
+          }
+        }
+      }
+
+      if (!body.lockedPosition) {
+        const isAirborne = body.z > 0.02;
+        const linDrag = Math.exp((body.supportedByDrag ? -11.5 : (isAirborne ? -5.5 : -16.5)) * dt);
+        const angDrag = Math.exp((body.supportedByDrag ? -11.0 : (isAirborne ? -5.8 : -17.0)) * dt);
+
+        body.group.x += body.vx * dt;
+        body.group.y += body.vy * dt;
+
+        if (body.canRotate && Math.abs(body.vAngleDeg) > 0.2) {
+          const gb = getGroupWorldBounds(body.group);
+          const gcx = (gb.minX + gb.maxX) / 2;
+          const gcy = (gb.minY + gb.maxY) / 2;
+          rotateGroupAroundWorldPoint(body.group, gcx, gcy, body.vAngleDeg * dt, false);
+        }
+
+        body.vx *= linDrag;
+        body.vy *= linDrag;
+        body.vAngleDeg *= angDrag;
+
+        // Crisp Coulomb dry friction when touching the table so pieces stop firmly instead of swimming
+        if (!isAirborne) {
+          const curSpeed = Math.hypot(body.vx, body.vy);
+          const frictionDrop = avgCell * (body.supportedByDrag ? 2.2 : 3.8) * dt;
+          if (curSpeed <= frictionDrop) {
+            body.vx = 0;
+            body.vy = 0;
+          } else if (curSpeed > 0.001) {
+            const k = (curSpeed - frictionDrop) / curSpeed;
+            body.vx *= k;
+            body.vy *= k;
+          }
+          const angDrop = (body.supportedByDrag ? 110 : 180) * dt;
+          if (Math.abs(body.vAngleDeg) <= angDrop) {
+            body.vAngleDeg = 0;
+          } else {
+            body.vAngleDeg -= Math.sign(body.vAngleDeg) * angDrop;
+          }
+        }
+      }
+
+      const wobbleK = 38;
+      const wobbleDamp = 9.0;
+      body.vWobbleDeg += (-wobbleK * body.wobbleDeg - wobbleDamp * body.vWobbleDeg) * dt;
+      body.wobbleDeg += body.vWobbleDeg * dt;
+
+      if (!body.supportedByDrag && !body.supportedByCover) {
+        const rp = body.group.restPose;
+        const targetTiltX = rp ? rp.tiltX : 0;
+        const targetTiltY = rp ? rp.tiltY : 0;
+        const tiltK = (body.z > (rp ? rp.hBase : 0) + 0.02) ? 15 : 38;
+        const tiltDamp = (body.z > (rp ? rp.hBase : 0) + 0.02) ? 5.0 : 9.2;
+        body.vTiltX += (-tiltK * (body.tiltX - targetTiltX) - tiltDamp * body.vTiltX) * dt;
+        body.vTiltY += (-tiltK * (body.tiltY - targetTiltY) - tiltDamp * body.vTiltY) * dt;
+        body.tiltX += body.vTiltX * dt;
+        body.tiltY += body.vTiltY * dt;
+      } else {
+        body.vTiltX *= Math.exp(-8 * dt);
+        body.vTiltY *= Math.exp(-8 * dt);
+      }
+    }
+
+    // 3. Neighbor-to-neighbor sliding collisions (skipped on very large boards > 400 pieces)
+    if (state.groups.length > 400) {
+      return;
+    }
+    const dragCoversSet = state.dragCoverGroups.length ? new Set(state.dragCoverGroups) : null;
+    const dragBoundsForSkip = state.dragGroup ? getGroupWorldBounds(state.dragGroup) : null;
+    const minTriggerSpeed = avgCell * 0.26;
+    const minTriggerRelVn = avgCell * 0.22;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    try {
+      const activeCount = state.scatterAnims.length;
+      for (let i = 0; i < activeCount; i++) {
+        const aBody = state.scatterAnims[i];
+        if (aBody.lockedPosition || aBody.z > 0.90 || aBody.chainDepth >= 2) continue;
+        const speedA = Math.hypot(aBody.vx, aBody.vy);
+        if (speedA < minTriggerSpeed) continue;
+
+        const aBounds = getGroupWorldBounds(aBody.group);
+        const aCx = (aBounds.minX + aBounds.maxX) / 2;
+        const aCy = (aBounds.minY + aBounds.maxY) / 2;
+        const invMa = 1 / (0.85 + 0.45 * (aBody.group.pieces.length - 1));
+        const chainAtten = aBody.chainDepth === 0 ? 0.56 : 0.30;
+        let hitsThisStep = 0;
+
+        for (let gi = 0; gi < state.groups.length && hitsThisStep < 2; gi++) {
+          const bGroup = state.groups[gi];
+          if (bGroup === aBody.group || bGroup === state.dragGroup) continue;
+          if (bGroup.pieces.length >= 4 || isLargeUprightGroup(bGroup)) continue;
+
+          const bBounds = getGroupWorldBounds(bGroup);
+          if (
+            bBounds.maxX < aBounds.minX || bBounds.minX > aBounds.maxX ||
+            bBounds.maxY < aBounds.minY || bBounds.minY > aBounds.maxY
+          ) {
+            continue;
+          }
+
+          // Never disturb pieces resting underneath the currently grabbed piece
+          if (
+            dragBoundsForSkip &&
+            (!dragCoversSet || !dragCoversSet.has(bGroup)) &&
+            bBounds.maxX > dragBoundsForSkip.minX && bBounds.minX < dragBoundsForSkip.maxX &&
+            bBounds.maxY > dragBoundsForSkip.minY && bBounds.minY < dragBoundsForSkip.maxY &&
+            bGroup.zIndex < state.dragOrigZ
+          ) {
+            continue;
+          }
+
+          const existingB = bodyMap.get(bGroup.id);
+          // When both are already active & separated vertically, allow natural overlap instead of phantom hits
+          if (existingB && Math.abs(aBody.z - existingB.z) > 0.65 && Math.abs(aBody.tipZ - existingB.tipZ) > 0.70) {
+            continue;
+          }
+
+          const contact = findOverlapContact(aBody.group, aBounds, bGroup, bBounds);
+          if (!contact) continue;
+
+          const bCx = (bBounds.minX + bBounds.maxX) / 2;
+          const bCy = (bBounds.minY + bBounds.maxY) / 2;
+          let nx = bCx - aCx;
+          let ny = bCy - aCy;
+          let nLen = Math.hypot(nx, ny);
+          if (nLen < 2) {
+            nx = speedA > 1 ? aBody.vx / speedA : 1;
+            ny = speedA > 1 ? aBody.vy / speedA : 0;
+          } else {
+            nx /= nLen;
+            ny /= nLen;
+          }
+
+          const bVx = existingB ? existingB.vx : 0;
+          const bVy = existingB ? existingB.vy : 0;
+          const relVn = (aBody.vx - bVx) * nx + (aBody.vy - bVy) * ny;
+
+          if (relVn > minTriggerRelVn && !(aBody.hitCooldowns.get(bGroup.id) > now)) {
+            aBody.hitCooldowns.set(bGroup.id, now + 150);
+            const bBody = existingB || ensurePhysicsBody(bGroup, false, aBody.chainDepth + 1);
+            bBody.hitCooldowns.set(aBody.group.id, now + 150);
+            bodyMap.set(bGroup.id, bBody);
+
+            const invMb = 1 / (0.85 + 0.45 * (bGroup.pieces.length - 1));
+            const restitution = 0.12;
+            const impulseMag = ((1 + restitution) * relVn) / (invMa + invMb);
+
+            // A loses full collision momentum; B receives damped momentum due to table friction
+            aBody.vx -= impulseMag * invMa * nx * 0.85;
+            aBody.vy -= impulseMag * invMa * ny * 0.85;
+            bBody.vx += impulseMag * invMb * nx * chainAtten;
+            bBody.vy += impulseMag * invMb * ny * chainAtten;
+            if (relVn > avgCell * 0.75) {
+              bBody.tipZ = Math.max(bBody.tipZ, Math.min(0.40, (relVn / avgCell) * 0.25));
+            }
+
+            const leverAx = contact.cx - aCx;
+            const leverAy = contact.cy - aCy;
+            const leverBx = contact.cx - bCx;
+            const leverBy = contact.cy - bCy;
+
+            if (aBody.canRotate) {
+              const tauA = (leverAx * (-ny) - leverAy * (-nx)) / halfCell;
+              aBody.vAngleDeg += tauA * Math.min(75, relVn * 0.32) * invMa;
+            }
+            if (bBody.canRotate) {
+              const tauB = (leverBx * ny - leverBy * nx) / halfCell;
+              bBody.vAngleDeg += tauB * Math.min(80, relVn * 0.36) * chainAtten * invMb;
+            }
+            hitsThisStep++;
+          } else if (existingB && contact.ratio > 0.08 && contact.ratio <= 0.45 && speedA > minTriggerSpeed * 1.15) {
+            const invMb = 1 / (0.85 + 0.45 * (bGroup.pieces.length - 1));
+            const push = avgCell * (0.9 + 1.6 * contact.ratio) * dt;
+            aBody.vx -= push * invMa * nx;
+            aBody.vy -= push * invMa * ny;
+            existingB.vx += push * invMb * nx * 0.65;
+            existingB.vy += push * invMb * ny * 0.65;
+          }
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+
+    // 4. Prune settled bodies
+    state.stackDirty = true;
+    const keepCovers = state.dragGroup && state.dragCoverGroups.length ? new Set(state.dragCoverGroups) : null;
+    const stillActive = [];
+    for (let i = 0; i < state.scatterAnims.length; i++) {
+      const body = state.scatterAnims[i];
+      const heldByDrag = Boolean(keepCovers && keepCovers.has(body.group));
+      const rp = body.group.restPose;
+      const floorZ = rp ? rp.hBase : 0;
+      const floorTipZ = rp ? rp.hTip : 0;
+      const tTiltX = rp ? rp.tiltX : 0;
+      const tTiltY = rp ? rp.tiltY : 0;
+      const settled =
+        !heldByDrag &&
+        Math.abs(body.z - floorZ) <= 0.005 &&
+        Math.abs(body.tipZ - floorTipZ) <= 0.008 &&
+        Math.abs(body.vz) < 0.05 &&
+        Math.abs(body.vTipZ) < 0.05 &&
+        Math.hypot(body.vx, body.vy) < 4 &&
+        Math.abs(body.vAngleDeg) < 2 &&
+        Math.hypot(body.tiltX - tTiltX, body.tiltY - tTiltY) < 0.02 &&
+        Math.hypot(body.vTiltX, body.vTiltY) < 0.08 &&
+        Math.abs(body.wobbleDeg) < 0.15 &&
+        Math.abs(body.vWobbleDeg) < 0.5;
+      if (!settled) {
+        stillActive.push(body);
+      }
+    }
+    state.scatterAnims = stillActive;
+    if (!stillActive.length) {
+      state.scatterLastTime = 0;
+      scheduleSave(250);
+    }
+  }
+
+  function nudgeOverlappingGroupsOnPickup(pickedGroup, grabWorld) {
+    if (!state.puzzle || state.solved || !pickedGroup) return [];
     const now = performance.now();
     const pickedBounds = getGroupWorldBounds(pickedGroup);
     const pickedCx = (pickedBounds.minX + pickedBounds.maxX) / 2;
     const pickedCy = (pickedBounds.minY + pickedBounds.maxY) / 2;
     const pickedZ = pickedGroup.zIndex;
     const avgCell = state.puzzle.avgCellSize || 80;
+    const halfCell = Math.max(12, avgCell * 0.5);
 
     const candidates = [];
+    const upperPool = [];
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     try {
       for (let i = 0; i < state.groups.length; i++) {
         const other = state.groups[i];
         if (other === pickedGroup || other.zIndex <= pickedZ) continue;
-        if (other.pieces.length >= 4 || isLargeUprightGroup(other)) continue;
-
         const ob = getGroupWorldBounds(other);
-        if (!groupsVisiblyOverlap(pickedGroup, pickedBounds, other, ob)) continue;
-
+        const contact = findOverlapContact(pickedGroup, pickedBounds, other, ob);
         const ocx = (ob.minX + ob.maxX) / 2;
         const ocy = (ob.minY + ob.maxY) / 2;
-        const distSq = (ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy);
-        candidates.push({ other, distSq });
+        if (contact) {
+          const distSq = (ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy);
+          candidates.push({ other, distSq, contact, ob, ocx, ocy });
+        } else {
+          upperPool.push({ other, ob, ocx, ocy });
+        }
+      }
+
+      if (!candidates.length) return [];
+
+      // Collect transitive upper pieces resting on top of cover pieces so stacks never swap z-order
+      if (state.groups.length <= 400) {
+        const coverMap = new Map();
+        for (let i = 0; i < candidates.length; i++) {
+          coverMap.set(candidates[i].other.id, candidates[i]);
+        }
+        upperPool.sort((a, b) => a.other.zIndex - b.other.zIndex);
+        let addedTransitive = true;
+        while (addedTransitive) {
+          addedTransitive = false;
+          for (let u = 0; u < upperPool.length; u++) {
+            const up = upperPool[u];
+            if (coverMap.has(up.other.id)) continue;
+            for (const lower of coverMap.values()) {
+              if (lower.other.zIndex >= up.other.zIndex) continue;
+              const upperContact = findOverlapContact(lower.other, lower.ob, up.other, up.ob);
+              if (upperContact) {
+                const distSq = (up.ocx - pickedCx) * (up.ocx - pickedCx) + (up.ocy - pickedCy) * (up.ocy - pickedCy);
+                const entry = { other: up.other, distSq, contact: upperContact, ob: up.ob, ocx: up.ocx, ocy: up.ocy, indirect: true };
+                coverMap.set(up.other.id, entry);
+                candidates.push(entry);
+                addedTransitive = true;
+                break;
+              }
+            }
+          }
+        }
       }
     } finally {
       ctx.restore();
     }
 
-    if (!candidates.length) return;
+    const coverGroups = candidates
+      .map((c) => c.other)
+      .sort((a, b) => a.zIndex - b.zIndex);
+
     candidates.sort((a, b) => a.distSq - b.distSq);
 
-    const limit = Math.min(10, candidates.length);
+    const limit = Math.min(24, candidates.length);
     for (let i = 0; i < limit; i++) {
       const c = candidates[i];
       const other = c.other;
-      settleScatterAnimForGroup(other, now);
+      const ocx = c.ocx;
+      const ocy = c.ocy;
+      const contact = c.contact;
 
-      const ob = getGroupWorldBounds(other);
-      const ocx = (ob.minX + ob.maxX) / 2;
-      const ocy = (ob.minY + ob.maxY) / 2;
-      const prevX = other.x;
-      const prevY = other.y;
-      const prevAngleDeg = other.angleDeg;
-
-      let baseAngle = Math.atan2(ocy - pickedCy, ocx - pickedCx);
-      if ((ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy) < 9) {
-        baseAngle = Math.random() * Math.PI * 2;
+      let pushX = ocx - pickedCx;
+      let pushY = ocy - pickedCy;
+      let pushLen = Math.hypot(pushX, pushY);
+      if (pushLen < 4) {
+        pushX = ocx - contact.cx;
+        pushY = ocy - contact.cy;
+        pushLen = Math.hypot(pushX, pushY);
       }
-      const pushAngle = baseAngle + (Math.random() - 0.5) * 0.65;
-      const pushDist = avgCell * 0.30 * (0.8 + Math.random() * 0.55);
-
-      if (state.rotationEnabled && other.pieces.length === 1) {
-        const deltaDeg = (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 8);
-        rotateGroupAroundWorldPoint(other, ocx, ocy, deltaDeg, false);
+      if (pushLen < 3) {
+        const randAngle = Math.random() * Math.PI * 2;
+        pushX = Math.cos(randAngle);
+        pushY = Math.sin(randAngle);
+      } else {
+        pushX /= pushLen;
+        pushY /= pushLen;
       }
-      other.x += Math.cos(pushAngle) * pushDist;
-      other.y += Math.sin(pushAngle) * pushDist;
 
-      state.scatterAnims.push({
-        group: other,
-        startTime: now,
-        duration: 380 + Math.random() * 110,
-        prevX,
-        prevY,
-        prevAngleDeg,
-        finalX: other.x,
-        finalY: other.y,
-        finalAngleDeg: other.angleDeg,
-        tiltAxisX: Math.random() * 0.85 + 0.15,
-        tiltAxisY: Math.random() * 0.85 + 0.15,
-        popHeight: 1.0
-      });
+      const jitterAngle = (Math.random() - 0.5) * 0.18;
+      const jc = Math.cos(jitterAngle);
+      const js = Math.sin(jitterAngle);
+      const ux = jc * pushX - js * pushY;
+      const uy = js * pushX + jc * pushY;
+
+      const leverX = contact.cx - ocx;
+      const leverY = contact.cy - ocy;
+      const leverLen = Math.hypot(leverX, leverY);
+      const tiltDirX = leverLen > 2 ? leverX / leverLen : -ux;
+      const tiltDirY = leverLen > 2 ? leverY / leverLen : -uy;
+
+      const canDisplace = other.pieces.length < 4 && !isLargeUprightGroup(other);
+      const body = ensurePhysicsBody(other, !canDisplace, c.indirect ? 1 : 0);
+
+      if (canDisplace) {
+        const pieceCount = other.pieces.length;
+        const invMass = 1 / (0.85 + 0.45 * (pieceCount - 1));
+        // Gentle stationary lift: keep far edge resting on the table unless almost fully atop picked piece
+        const indirectScale = c.indirect ? 0.35 : 1;
+        const slipSpeed = avgCell * (0.14 + Math.random() * 0.10) * invMass * indirectScale;
+
+        body.vx += ux * slipSpeed;
+        body.vy += uy * slipSpeed;
+        const baseLift = !c.indirect && contact.ratio > 0.65 ? ((contact.ratio - 0.65) / 0.35) * 0.72 : 0;
+        body.z = Math.max(body.z, baseLift);
+        body.vz = Math.max(body.vz, baseLift > 0 ? 1.0 : 0);
+        body.tipZ = Math.max(body.tipZ, (0.90 + 0.22 * contact.ratio) * (c.indirect ? 0.72 : 1));
+        body.vTipZ = Math.max(body.vTipZ, 1.4 * indirectScale);
+        body.bounces = 0;
+
+        body.tiltX += tiltDirX * 0.56 * indirectScale;
+        body.tiltY += tiltDirY * 0.56 * indirectScale;
+        body.vTiltX += tiltDirX * 0.7 * indirectScale;
+        body.vTiltY += tiltDirY * 0.7 * indirectScale;
+
+        if (body.canRotate) {
+          const torqueArm = (leverX * uy - leverY * ux) / halfCell;
+          const settleSpin = (torqueArm * 26 + (Math.random() - 0.5) * 10) * indirectScale;
+          body.vAngleDeg = Math.max(-55, Math.min(55, body.vAngleDeg + settleSpin * invMass));
+        }
+      } else {
+        // Larger/locked pieces stay grounded on far edge while lifted strictly at contact edge
+        const baseLift = contact.ratio > 0.65 ? ((contact.ratio - 0.65) / 0.35) * 0.72 : 0;
+        body.z = Math.max(body.z, baseLift);
+        body.vz = Math.max(body.vz, baseLift > 0 ? 1.0 : 0);
+        body.tipZ = Math.max(body.tipZ, 0.96 + 0.22 * contact.ratio);
+        body.vTipZ = Math.max(body.vTipZ, 1.4);
+        body.bounces = 0;
+        body.tiltX += tiltDirX * 0.68;
+        body.tiltY += tiltDirY * 0.68;
+        body.vTiltX += tiltDirX * 1.1;
+        body.vTiltY += tiltDirY * 1.1;
+
+        if (!isLargeUprightGroup(other)) {
+          const torqueArm = (leverX * uy - leverY * ux) / halfCell;
+          body.vWobbleDeg += Math.max(-35, Math.min(35, torqueArm * 24));
+        }
+      }
     }
-    scheduleSave(300);
+
+    if (!state.scatterLastTime) {
+      state.scatterLastTime = now;
+    }
+    state.needsRender = true;
+    scheduleSave(350);
+    return coverGroups;
   }
 
   canvas.addEventListener('mousedown', (e) => {
     if (e.button === 1) {
       e.preventDefault();
     }
+    if (state.puzzle && !state.isViewTilting && (e.buttons & 3) === 3 && (e.button === 0 || e.button === 2)) {
+      e.preventDefault();
+      startViewTilt(getCanvasCoords(e));
+    }
   });
+
+  window.addEventListener('mousedown', (e) => {
+    if (!state.puzzle || state.isViewTilting) return;
+    if ((e.buttons & 3) === 3 && (e.button === 0 || e.button === 2) && (state.dragGroup || state.isPanning || e.target === canvas)) {
+      e.preventDefault();
+      startViewTilt(getCanvasCoords(e));
+    }
+  });
+
+  function startViewTilt(pos, pointerId) {
+    if (state.dragGroup) {
+      releaseDraggedGroup();
+      saveGameNow();
+    }
+    if (state.isPanning) {
+      state.isPanning = false;
+      state.panButton = -1;
+    }
+    if (state.isMiddleParting) {
+      state.isMiddleParting = false;
+      state.middleBrushWorld = null;
+      state.middleBrushLastTime = 0;
+    }
+    state.isViewTilting = true;
+    state.viewTiltLast = { x: pos.x, y: pos.y };
+    state.viewTilt.lastTime = performance.now();
+    canvas.style.cursor = 'all-scroll';
+    if (pointerId !== undefined) {
+      try { canvas.setPointerCapture(pointerId); } catch (_) {}
+    }
+    state.needsRender = true;
+  }
+
+  function stopViewTilt() {
+    if (!state.isViewTilting) return;
+    state.isViewTilting = false;
+    const twoPi = Math.PI * 2;
+    state.viewTilt.yaw = ((state.viewTilt.yaw % twoPi) + twoPi + Math.PI) % twoPi - Math.PI;
+    state.viewTilt.targetPitch = getRestViewPitch();
+    state.viewTilt.targetYaw = 0;
+    state.viewTilt.lastTime = performance.now();
+    canvas.style.cursor = 'default';
+    state.needsRender = true;
+  }
 
   canvas.addEventListener('pointerdown', (e) => {
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
 
+    if (e.ctrlKey && !state.isViewTilting && !state.isPanning) {
+      const viewW = boardContainer.clientWidth || 1;
+      const viewH = boardContainer.clientHeight || 1;
+      const scale = Math.max(120, Math.min(viewW, viewH) * 0.44);
+      let sx = -(pos.x - viewW * 0.5) / scale;
+      let sy = -(pos.y - viewH * 0.5) / scale;
+      const yaw = state.viewTilt.yaw;
+      if (Math.abs(yaw) > 0.0004) {
+        const cy = Math.cos(-yaw);
+        const syRot = Math.sin(-yaw);
+        const wx = sx * cy - sy * syRot;
+        const wy = sx * syRot + sy * cy;
+        sx = wx;
+        sy = wy;
+      }
+      const r = Math.hypot(sx, sy);
+      if (r > 1.55) {
+        sx = (sx / r) * 1.55;
+        sy = (sy / r) * 1.55;
+      } else if (r < 0.08) {
+        sx = 0;
+        sy = 0.22;
+      }
+      state.light.dirX = sx;
+      state.light.dirY = sy;
+      state.needsRender = true;
+    }
+
+    // Simultaneous Left + Right mouse buttons: 3D view tilt & orbit
+    if ((e.buttons & 3) === 3 && (e.button === 0 || e.button === 2)) {
+      e.preventDefault();
+      startViewTilt(pos, e.pointerId);
+      return;
+    }
+
     // Middle button (1): Push puzzles permanently aside like a finger sweep during gameplay
     if (e.button === 1) {
       e.preventDefault();
-      if (state.dragGroup || state.isPanning) return;
+      if (state.dragGroup || state.isPanning || state.isViewTilting) return;
       if (!state.solved) {
         const now = performance.now();
         while (state.scatterAnims.length) {
-          settleScatterAnimForGroup(state.scatterAnims[0].group, now);
+          settleScatterAnimForGroup(state.scatterAnims[0].group);
         }
         state.isMiddleParting = true;
         state.middleBrushWorld = screenToWorld(pos.x, pos.y);
@@ -1526,7 +3205,7 @@
     // Right button (2): Pan the board immediately
     if (e.button === 2) {
       e.preventDefault();
-      if (state.dragGroup || state.isMiddleParting) return;
+      if (state.dragGroup || state.isMiddleParting || state.isViewTilting) return;
       state.isPanning = true;
       state.panButton = e.button;
       state.panLast = pos;
@@ -1541,8 +3220,13 @@
       const world = screenToWorld(pos.x, pos.y);
       const hitGroup = findTopGroupAtWorld(world.x, world.y);
       if (hitGroup) {
-        settleScatterAnimForGroup(hitGroup, performance.now());
-        nudgeOverlappingGroupsOnPickup(hitGroup);
+        const now = performance.now();
+        settleScatterAnimForGroup(hitGroup);
+        state.dragOrigZ = hitGroup.zIndex;
+        if (hitGroup.faceDown) {
+          startGroupFlip(hitGroup, true, false, 290);
+        }
+        state.dragCoverGroups = nudgeOverlappingGroupsOnPickup(hitGroup, world);
         state.dragGroup = hitGroup;
         state.dragOffset = {
           x: world.x - hitGroup.x,
@@ -1550,7 +3234,14 @@
         };
         state.dragStartScreen = { x: pos.x, y: pos.y };
         state.dragMovedPx = 0;
+        state.dragPrevWorld = { x: world.x, y: world.y };
+        state.dragPrevTime = now;
+        state.dragPickupTime = now;
+        state.dragHeightW = 0;
+        state.dragHeightLastTime = now;
+        state.dragWorldVel = { x: 0, y: 0 };
         bringGroupToFront(hitGroup);
+        state.stackDirty = true;
         canvas.style.cursor = 'grabbing';
         try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         state.needsRender = true;
@@ -1562,7 +3253,37 @@
     if (!state.dragGroup) return false;
     const releasedGroup = state.dragGroup;
     const wasClick = state.dragMovedPx <= 5;
+    if (!state.solved && state.dragCoverGroups.length) {
+      pruneDragCoverGroups();
+      if (state.dragCoverGroups.length) {
+        const coverSet = new Set(state.dragCoverGroups);
+        const relIdx = state.groups.indexOf(releasedGroup);
+        if (relIdx !== -1) {
+          let lowestCoverIdx = state.groups.length;
+          for (let i = 0; i < state.groups.length; i++) {
+            if (coverSet.has(state.groups[i])) {
+              lowestCoverIdx = i;
+              break;
+            }
+          }
+          if (lowestCoverIdx < relIdx) {
+            state.groups.splice(relIdx, 1);
+            state.groups.splice(lowestCoverIdx, 0, releasedGroup);
+            for (let i = 0; i < state.groups.length; i++) {
+              state.groups[i].zIndex = i + 1;
+            }
+            state.maxZ = state.groups.length + 1;
+          }
+        }
+      }
+    }
+    state.dragCoverGroups = [];
+    state.dragPrevWorld = null;
+    state.dragHeightW = 0;
+    state.dragHeightLastTime = 0;
+    state.dragWorldVel = { x: 0, y: 0 };
     state.dragGroup = null;
+    state.stackDirty = true;
     if (state.solved) {
       if (wasClick && state.winCelebration === null) {
         startWinCelebration(false);
@@ -1577,6 +3298,14 @@
   }
 
   window.addEventListener('mouseup', (e) => {
+    if (state.isViewTilting && (e.buttons & 3) !== 3) {
+      stopViewTilt();
+    }
+    if (state.isPanning && (e.buttons & 2) === 0) {
+      state.isPanning = false;
+      state.panButton = -1;
+      canvas.style.cursor = 'default';
+    }
     if (e.button === 0 && state.dragGroup) {
       if (releaseDraggedGroup()) {
         saveGameNow();
@@ -1587,6 +3316,55 @@
   window.addEventListener('pointermove', (e) => {
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
+
+    if (e.ctrlKey && !state.isViewTilting && !state.isPanning) {
+      const viewW = boardContainer.clientWidth || 1;
+      const viewH = boardContainer.clientHeight || 1;
+      const scale = Math.max(120, Math.min(viewW, viewH) * 0.44);
+      let sx = -(pos.x - viewW * 0.5) / scale;
+      let sy = -(pos.y - viewH * 0.5) / scale;
+      const yaw = state.viewTilt.yaw;
+      if (Math.abs(yaw) > 0.0004) {
+        const cy = Math.cos(-yaw);
+        const syRot = Math.sin(-yaw);
+        const wx = sx * cy - sy * syRot;
+        const wy = sx * syRot + sy * cy;
+        sx = wx;
+        sy = wy;
+      }
+      const r = Math.hypot(sx, sy);
+      if (r > 1.55) {
+        sx = (sx / r) * 1.55;
+        sy = (sy / r) * 1.55;
+      } else if (r < 0.08) {
+        sx = 0;
+        sy = 0.22;
+      }
+      state.light.dirX = sx;
+      state.light.dirY = sy;
+      state.needsRender = true;
+    }
+
+    if (!state.isViewTilting && (e.buttons & 3) === 3 && (state.dragGroup || state.isPanning || e.target === canvas)) {
+      startViewTilt(pos, e.pointerId);
+      return;
+    }
+
+    // Ensure LPM+RPM view tilt releases back to flat overhead as soon as either button is released
+    if (state.isViewTilting) {
+      if ((e.buttons & 3) !== 3) {
+        stopViewTilt();
+      } else {
+        const dx = pos.x - state.viewTiltLast.x;
+        const dy = pos.y - state.viewTiltLast.y;
+        state.viewTiltLast = pos;
+        const vt = state.viewTilt;
+        vt.targetYaw += dx * 0.0055;
+        vt.targetPitch = Math.max(0.04, Math.min(0.82, vt.targetPitch - dy * 0.0045));
+        state.needsRender = true;
+        return;
+      }
+    }
 
     // Ensure LPM release is caught even if another button is pressed
     if (state.dragGroup && (e.buttons & 1) === 0) {
@@ -1611,23 +3389,51 @@
     }
 
     if (state.isPanning) {
-      const dx = pos.x - state.panLast.x;
-      const dy = pos.y - state.panLast.y;
-      state.camera.x += dx;
-      state.camera.y += dy;
-      state.panLast = pos;
-      state.needsRender = true;
-      return;
+      if ((e.buttons & 2) === 0) {
+        state.isPanning = false;
+        state.panButton = -1;
+        canvas.style.cursor = 'default';
+      } else {
+        const dx = pos.x - state.panLast.x;
+        const dy = pos.y - state.panLast.y;
+        state.camera.x += dx;
+        state.camera.y += dy;
+        state.panLast = pos;
+        state.needsRender = true;
+        return;
+      }
     }
 
     if (state.dragGroup) {
       const world = screenToWorld(pos.x, pos.y);
+      const now = performance.now();
+      if (state.dragPrevWorld && state.dragPrevTime) {
+        const moveDt = Math.max(0.004, Math.min(0.08, (now - state.dragPrevTime) / 1000));
+        const instVx = (world.x - state.dragPrevWorld.x) / moveDt;
+        const instVy = (world.y - state.dragPrevWorld.y) / moveDt;
+        const maxDragV = (state.puzzle.avgCellSize || 80) * 14;
+        const clampedVx = Math.max(-maxDragV, Math.min(maxDragV, instVx));
+        const clampedVy = Math.max(-maxDragV, Math.min(maxDragV, instVy));
+        state.dragWorldVel.x = state.dragWorldVel.x * 0.45 + clampedVx * 0.55;
+        state.dragWorldVel.y = state.dragWorldVel.y * 0.45 + clampedVy * 0.55;
+      }
+      state.dragPrevWorld = { x: world.x, y: world.y };
+      state.dragPrevTime = now;
       state.dragMovedPx = Math.max(
         state.dragMovedPx,
         Math.hypot(pos.x - state.dragStartScreen.x, pos.y - state.dragStartScreen.y)
       );
       state.dragGroup.x = world.x - state.dragOffset.x;
       state.dragGroup.y = world.y - state.dragOffset.y;
+      if (state.dragCoverGroups.length) {
+        const clearDist = Math.max(48, (state.puzzle.avgCellSize || 80) * 1.15);
+        if (state.dragMovedPx > clearDist) {
+          state.dragCoverGroups = [];
+        } else if (now - state.lastCoverPruneAt >= 60) {
+          state.lastCoverPruneAt = now;
+          pruneDragCoverGroups();
+        }
+      }
       state.needsRender = true;
       return;
     }
@@ -1668,6 +3474,10 @@
   function finishPointerAction(e) {
     let changed = false;
 
+    if (state.isViewTilting && ((e.buttons & 3) !== 3 || e.type === 'pointercancel')) {
+      stopViewTilt();
+    }
+
     if (state.isMiddleParting && (e.button === 1 || e.type === 'pointercancel')) {
       state.isMiddleParting = false;
       state.middleBrushWorld = null;
@@ -1696,6 +3506,14 @@
 
   window.addEventListener('pointerup', finishPointerAction);
   window.addEventListener('pointercancel', finishPointerAction);
+  window.addEventListener('blur', () => {
+    stopViewTilt();
+    if (state.isPanning) {
+      state.isPanning = false;
+      state.panButton = -1;
+      canvas.style.cursor = 'default';
+    }
+  });
 
   canvas.addEventListener('wheel', (e) => {
     if (!state.puzzle || e.deltaY === 0) return;
@@ -1710,13 +3528,11 @@
           state.lastPieceRotateWheelAt = now;
           return;
         }
-        if (!state.dragGroup) {
-          bringGroupToFront(targetGroup);
-        }
         const step = e.shiftKey ? 1 : state.rotationSpeedDeg;
         const deltaDeg = (e.deltaY > 0 ? 1 : -1) * step;
         state.lastPieceRotateWheelAt = now;
         rotateGroupAroundWorldPoint(targetGroup, world.x, world.y, deltaDeg, !e.shiftKey);
+        state.stackDirty = true;
         if (!state.dragGroup && trySnapAndMerge(targetGroup)) {
           state.lastSnapMergeAt = now;
           saveGameNow();
@@ -1859,6 +3675,31 @@
     }
   }
 
+  function applyFlipEnabled(enabled, persist = true) {
+    state.flipEnabled = Boolean(enabled);
+    if (optFlipEnabled) {
+      optFlipEnabled.checked = state.flipEnabled;
+    }
+    if (!state.flipEnabled && state.groups.length) {
+      let flippedAny = false;
+      for (let i = 0; i < state.groups.length; i++) {
+        const g = state.groups[i];
+        if (g.faceDown) {
+          startGroupFlip(g, true, false, 340);
+          flippedAny = true;
+        }
+      }
+      if (flippedAny) {
+        scheduleSave(150);
+      }
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(FLIP_ENABLED_STORAGE_KEY, state.flipEnabled ? '1' : '0');
+      } catch (_) {}
+    }
+  }
+
   function applyWheelCooldown(rawMs, persist = true) {
     const parsed = parseInt(rawMs, 10);
     const clamped = Number.isFinite(parsed)
@@ -1950,6 +3791,7 @@
     applyLockLargeUpright(true, true);
     applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, true, true);
     applyWheelZoomEnabled(true, true);
+    applyFlipEnabled(false, true);
     applyRotationSpeed(DEFAULT_ROTATION_SPEED_DEG, true);
     applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, true);
     applySnapMode(DEFAULT_SNAP_MODE, true);
@@ -1970,6 +3812,8 @@
       applyLargeLockMinPieces(minRaw === null ? DEFAULT_LARGE_LOCK_MIN_PIECES : minRaw, false, true);
       const wheelZoomRaw = localStorage.getItem(WHEEL_ZOOM_STORAGE_KEY);
       applyWheelZoomEnabled(wheelZoomRaw === null ? true : wheelZoomRaw === '1', false);
+      const flipRaw = localStorage.getItem(FLIP_ENABLED_STORAGE_KEY);
+      applyFlipEnabled(flipRaw === '1', false);
       const cooldownRaw = localStorage.getItem(WHEEL_COOLDOWN_STORAGE_KEY);
       applyWheelCooldown(cooldownRaw === null ? DEFAULT_WHEEL_COOLDOWN_MS : cooldownRaw, false);
       const snapModeRaw = localStorage.getItem(SNAP_MODE_STORAGE_KEY);
@@ -1981,6 +3825,7 @@
       applyLockLargeUpright(true, false);
       applyLargeLockMinPieces(DEFAULT_LARGE_LOCK_MIN_PIECES, false, true);
       applyWheelZoomEnabled(true, false);
+      applyFlipEnabled(false, false);
       applyWheelCooldown(DEFAULT_WHEEL_COOLDOWN_MS, false);
       applySnapMode(DEFAULT_SNAP_MODE, false);
       applyBoardTheme(DEFAULT_BOARD_THEME, false);
@@ -2021,6 +3866,12 @@
   optWheelZoom.addEventListener('change', () => {
     applyWheelZoomEnabled(optWheelZoom.checked, true);
   });
+
+  if (optFlipEnabled) {
+    optFlipEnabled.addEventListener('change', () => {
+      applyFlipEnabled(optFlipEnabled.checked, true);
+    });
+  }
 
   optWheelCooldown.addEventListener('input', () => {
     applyWheelCooldown(optWheelCooldown.value, true);
@@ -2069,14 +3920,19 @@
     state.sourceImage = null;
     state.imageDataUrl = null;
     state.sourceCanvas = null;
+    state.backingStyle = null;
     state.puzzle = null;
     state.serializedPuzzle = null;
     state.groups = [];
     state.dragGroup = null;
+    state.dragCoverGroups = [];
     state.isPanning = false;
     state.panButton = -1;
+    resetViewTiltImmediate();
     state.snapFlashes = [];
     state.scatterAnims = [];
+    state.scatterLastTime = 0;
+    state.flipAnims = [];
     state.winCelebration = null;
     resetSolvedHover();
     state.solved = false;
@@ -2170,6 +4026,101 @@
     }
   });
 
+  function dropAllPiecesFromAbove() {
+    if (!state.puzzle || state.solved || !state.groups.length) return;
+    if (state.dragGroup) {
+      releaseDraggedGroup();
+    }
+    state.scatterAnims = [];
+    state.flipAnims = [];
+    state.dragCoverGroups = [];
+
+    const minLargePieces = Math.max(2, state.largeLockMinPieces || 5);
+    const keepLargeGroup = (g) => isLargeUprightGroup(g) || g.pieces.length >= minLargePieces;
+    const stationaryGroups = [];
+    const dropGroups = [];
+    for (let i = 0; i < state.groups.length; i++) {
+      const g = state.groups[i];
+      if (keepLargeGroup(g)) {
+        stationaryGroups.push(g);
+      } else {
+        dropGroups.push(g);
+      }
+    }
+    if (!dropGroups.length) return;
+
+    for (let i = dropGroups.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = dropGroups[i];
+      dropGroups[i] = dropGroups[j];
+      dropGroups[j] = tmp;
+    }
+
+    state.groups = stationaryGroups.concat(dropGroups);
+    const n = state.groups.length;
+    if (n > 400) {
+      for (let i = 0; i < n; i++) {
+        state.groups[i].restPose = null;
+      }
+      return;
+    }
+
+    const avgCell = state.puzzle.avgCellSize || 80;
+    const boardW = state.puzzle.boardW;
+    const boardH = state.puzzle.boardH;
+    const viewW = boardContainer.clientWidth || 800;
+    const viewH = boardContainer.clientHeight || 600;
+    const viewCenter = screenToWorld(viewW * 0.5, viewH * 0.5);
+    const halfSpanX = Math.max(avgCell * 1.6, Math.min(boardW * 0.48, (viewW / state.camera.zoom) * 0.30));
+    const halfSpanY = Math.max(avgCell * 1.4, Math.min(boardH * 0.48, (viewH / state.camera.zoom) * 0.28));
+
+    for (let i = 0; i < stationaryGroups.length; i++) {
+      stationaryGroups[i].zIndex = i + 1;
+    }
+
+    for (let i = 0; i < dropGroups.length; i++) {
+      const group = dropGroups[i];
+      group.zIndex = stationaryGroups.length + i + 1;
+      group.restPose = null;
+
+      if (state.rotationEnabled && !isLargeUprightGroup(group)) {
+        group.angleDeg = Math.round(Math.random() * 359);
+      }
+      if (state.flipEnabled && group.pieces.length === 1) {
+        group.faceDown = Math.random() < 0.35;
+      }
+
+      const lb = group.localBounds;
+      const lCx = (lb.minX + lb.maxX) * 0.5;
+      const lCy = (lb.minY + lb.maxY) * 0.5;
+      const rotC = rotateLocal(lCx, lCy, group.angleDeg);
+      const targetCx = viewCenter.x + (Math.random() * 2 - 1) * halfSpanX;
+      const targetCy = viewCenter.y + (Math.random() * 2 - 1) * halfSpanY;
+      group.x = targetCx - rotC.x;
+      group.y = targetCy - rotC.y;
+
+      const body = ensurePhysicsBody(group, false, 0);
+      body.isDropAnim = true;
+      body.dropCollided = false;
+      body.z = 2.6 + (i / Math.max(1, dropGroups.length)) * 3.8 + Math.random() * 0.9;
+      body.vz = -(2.4 + Math.random() * 2.0);
+      body.tipZ = body.z + (Math.random() - 0.5) * 0.35;
+      body.vTipZ = body.vz;
+      body.vx = (Math.random() - 0.5) * avgCell * 1.1;
+      body.vy = (Math.random() - 0.5) * avgCell * 1.1;
+      body.vAngleDeg = body.canRotate ? (Math.random() - 0.5) * 140 : 0;
+      body.tiltX = (Math.random() - 0.5) * 0.35;
+      body.tiltY = (Math.random() - 0.5) * 0.35;
+      body.bounces = 0;
+    }
+
+    state.maxZ = n + 1;
+    state.scatterLastTime = performance.now();
+    state.stackDirty = true;
+    state.needsRender = true;
+    scheduleSave(400);
+  }
+
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!confirmModal.hidden) {
@@ -2177,6 +4128,18 @@
       } else if (!optionsModal.hidden) {
         closeOptionsModal();
       }
+      return;
+    }
+    if (
+      (e.key === 'r' || e.key === 'R') &&
+      !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat &&
+      state.puzzle && !state.solved &&
+      welcomeOverlay.hidden && optionsModal.hidden && confirmModal.hidden
+    ) {
+      const tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      dropAllPiecesFromAbove();
     }
   });
 
@@ -2420,17 +4383,66 @@
   // =========================================================================
 
   function drawBackgroundDots(viewW, viewH) {
-    const step = 44 * state.camera.zoom;
-    if (step < 14) return;
-
-    const offsetX = ((state.camera.x % step) + step) % step;
-    const offsetY = ((state.camera.y % step) + step) % step;
+    const stepScreen = 44 * state.camera.zoom;
+    if (stepScreen < 14) return;
 
     const themeCfg = BOARD_THEMES[state.boardTheme] || BOARD_THEMES[DEFAULT_BOARD_THEME];
     ctx.fillStyle = themeCfg.dotColor;
-    for (let x = offsetX; x < viewW; x += step) {
-      for (let y = offsetY; y < viewH; y += step) {
-        ctx.fillRect(x - 1, y - 1, 2, 2);
+
+    const tilted = state.viewTilt.pitch > 0.0004 || Math.abs(state.viewTilt.yaw) > 0.0004;
+    if (!tilted) {
+      const offsetX = ((state.camera.x % stepScreen) + stepScreen) % stepScreen;
+      const offsetY = ((state.camera.y % stepScreen) + stepScreen) % stepScreen;
+      for (let x = offsetX; x < viewW; x += stepScreen) {
+        for (let y = offsetY; y < viewH; y += stepScreen) {
+          ctx.fillRect(x - 1, y - 1, 2, 2);
+        }
+      }
+      return;
+    }
+
+    const c0 = screenToWorld(0, 0);
+    const c1 = screenToWorld(viewW, 0);
+    const c2 = screenToWorld(viewW, viewH);
+    const c3 = screenToWorld(0, viewH);
+    const minX = Math.min(c0.x, c1.x, c2.x, c3.x);
+    const maxX = Math.max(c0.x, c1.x, c2.x, c3.x);
+    const minY = Math.min(c0.y, c1.y, c2.y, c3.y);
+    const maxY = Math.max(c0.y, c1.y, c2.y, c3.y);
+    let worldStep = 44;
+    let ix0 = Math.floor(minX / worldStep);
+    let ix1 = Math.ceil(maxX / worldStep);
+    let iy0 = Math.floor(minY / worldStep);
+    let iy1 = Math.ceil(maxY / worldStep);
+    if ((ix1 - ix0) * (iy1 - iy0) > 12000) return;
+
+    const pitch = state.viewTilt.pitch;
+    const yaw = state.viewTilt.yaw;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const D = getViewPerspectiveDist(viewH);
+    const halfW = viewW * 0.5;
+    const halfH = viewH * 0.5;
+    const zoom = state.camera.zoom;
+    const camX = state.camera.x;
+    const camY = state.camera.y;
+
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const px0 = ix * worldStep * zoom + camX - halfW;
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const py0 = iy * worldStep * zoom + camY - halfH;
+        const rx = px0 * cosY - py0 * sinY;
+        const ry = px0 * sinY + py0 * cosY;
+        const dist = D - ry * sinP;
+        if (dist < D * 0.14) continue;
+        const persp = D / dist;
+        const sx = halfW + rx * persp;
+        const sy = halfH + ry * cosP * persp;
+        if (sx < -4 || sx > viewW + 4 || sy < -4 || sy > viewH + 4) continue;
+        const r = Math.max(0.6, Math.min(1.75, persp));
+        ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
       }
     }
   }
@@ -2502,6 +4514,7 @@
     state.middleBrushLastTime = now;
 
     const hw = state.middleBrushWorld;
+    state.stackDirty = true;
     const profile = computePartingProfile();
     const brushRadius = profile.brushRadius;
     const brushSpeed = profile.brushSpeed;
@@ -2702,28 +4715,113 @@
     }
   }
 
-  function applyGroup3DLift(targetCtx, group, scaleX, scaleY) {
-    if (scaleX === 1 && scaleY === 1) return;
+  function getTiltHalfSpan(lb, localTiltRad) {
+    const c = Math.abs(Math.cos(localTiltRad));
+    const s = Math.abs(Math.sin(localTiltRad));
+    return Math.max(12, 0.5 * (c * (lb.maxX - lb.minX) + s * (lb.maxY - lb.minY)));
+  }
+
+  function applyGroup3DLift(targetCtx, group, scatterPose, flipPose) {
+    const hasScatter = Boolean(scatterPose && scatterPose.lift > 0.001);
+    const hasFlip = Boolean(flipPose);
+    const isMirror = Boolean(group.faceDown);
+    if (!hasScatter && !hasFlip && !isMirror) return;
+
     const lb = group.localBounds;
     const lCx = (lb.minX + lb.maxX) / 2;
     const lCy = (lb.minY + lb.maxY) / 2;
     targetCtx.translate(lCx, lCy);
-    targetCtx.scale(scaleX, scaleY);
+
+    // Apply world-oriented hinge tilt before mirroring piece geometry
+    if (hasScatter) {
+      const tRot = scatterPose.tiltDirRad || 0;
+      const hingeSpan = scatterPose.hasHingeTilt ? getTiltHalfSpan(lb, tRot) : 0;
+      if (tRot) targetCtx.rotate(tRot);
+      // Pivot around resting edge (-hingeSpan) so only the touching side rises & foreshortens
+      if (hingeSpan > 0) targetCtx.translate(-hingeSpan, 0);
+      targetCtx.scale(scatterPose.scaleX, scatterPose.scaleY);
+      if (hingeSpan > 0) targetCtx.translate(hingeSpan, 0);
+      if (tRot) targetCtx.rotate(-tRot);
+    }
+
+    if (hasFlip) {
+      targetCtx.scale(flipPose.signedScaleX * flipPose.liftScale, flipPose.liftScale);
+    } else if (isMirror) {
+      targetCtx.scale(-1, 1);
+    }
+
     targetCtx.translate(-lCx, -lCy);
+  }
+
+  function applyGroup3DHingeShadow(targetCtx, group, scatterPose) {
+    if (!scatterPose || !scatterPose.hasHingeTilt || scatterPose.hDelta <= 0.02) return;
+    const lb = group.localBounds;
+    const lCx = (lb.minX + lb.maxX) / 2;
+    const lCy = (lb.minY + lb.maxY) / 2;
+    const tRot = scatterPose.tiltDirRad || 0;
+    const hingeSpan = getTiltHalfSpan(lb, tRot);
+
+    const dxDelta = Math.max(-22, Math.min(22, state.light.dirX * 18 * scatterPose.hDelta));
+    const dyDelta = Math.max(-22, Math.min(22, state.light.dirY * 18 * scatterPose.hDelta));
+    const wtc = Math.cos(scatterPose.worldTiltRad || 0);
+    const wts = Math.sin(scatterPose.worldTiltRad || 0);
+    let sx = wtc * dxDelta + wts * dyDelta;
+    let sy = -wts * dxDelta + wtc * dyDelta;
+    const sLen = Math.hypot(sx, sy);
+    const maxShadowShift = hingeSpan * 0.68;
+    if (sLen > maxShadowShift && sLen > 0.001) {
+      const k = maxShadowShift / sLen;
+      sx *= k;
+      sy *= k;
+    }
+
+    targetCtx.translate(lCx, lCy);
+    if (tRot) targetCtx.rotate(tRot);
+    targetCtx.translate(-hingeSpan, 0);
+    targetCtx.transform(1 + sx / (2 * hingeSpan), sy / (2 * hingeSpan), 0, 1, 0, 0);
+    targetCtx.translate(hingeSpan, 0);
+    if (tRot) targetCtx.rotate(-tRot);
+    targetCtx.translate(-lCx, -lCy);
+  }
+
+  let shadowMaskCanvas = null;
+  let shadowMaskCtx = null;
+
+  function getShadowMaskCanvas(w, h) {
+    if (!shadowMaskCanvas) {
+      shadowMaskCanvas = document.createElement('canvas');
+      shadowMaskCtx = shadowMaskCanvas.getContext('2d');
+    }
+    if (shadowMaskCanvas.width !== w || shadowMaskCanvas.height !== h) {
+      shadowMaskCanvas.width = Math.max(1, w);
+      shadowMaskCanvas.height = Math.max(1, h);
+    }
+    return { smCanvas: shadowMaskCanvas, smCtx: shadowMaskCtx };
   }
 
   function render(now) {
     requestAnimationFrame(render);
 
-    if (state.scatterAnims.length) {
-      const activeScatter = [];
-      for (let i = 0; i < state.scatterAnims.length; i++) {
-        const anim = state.scatterAnims[i];
+    if (state.dragGroup && state.dragCoverGroups.length) {
+      pruneDragCoverGroups();
+    }
+
+    if (!state.solved && (state.scatterAnims.length || state.flipAnims.length)) {
+      stepPickupPhysics(now);
+    }
+
+    let flipMap = null;
+    if (state.flipAnims.length) {
+      const activeFlips = [];
+      for (let i = 0; i < state.flipAnims.length; i++) {
+        const anim = state.flipAnims[i];
         if (now - anim.startTime < anim.duration) {
-          activeScatter.push(anim);
+          activeFlips.push(anim);
+          if (!flipMap) flipMap = new Map();
+          flipMap.set(anim.group.id, anim);
         }
       }
-      state.scatterAnims = activeScatter;
+      state.flipAnims = activeFlips;
     }
 
     if (!state.solved && state.isMiddleParting && state.groups.length) {
@@ -2734,7 +4832,48 @@
       updatePiecePartStates(now);
     }
 
-    const hasAnimations = state.snapFlashes.length > 0 || state.winCelebration !== null || state.scatterAnims.length > 0 || state.solvedHoverAnimating || state.isMiddleParting;
+    const vt = state.viewTilt;
+    const restPitch = getRestViewPitch();
+    if (!state.isViewTilting) {
+      vt.targetPitch = restPitch;
+      vt.targetYaw = 0;
+    }
+    let tiltAnimating = false;
+    if (
+      Math.abs(vt.pitch - restPitch) > 0.0004 ||
+      Math.abs(vt.yaw) > 0.0004 ||
+      Math.abs(vt.targetPitch - vt.pitch) > 0.0004 ||
+      Math.abs(vt.targetYaw - vt.yaw) > 0.0004 ||
+      state.isViewTilting
+    ) {
+      const tiltDt = vt.lastTime ? Math.max(0.001, Math.min(0.05, (now - vt.lastTime) / 1000)) : (1 / 60);
+      vt.lastTime = now;
+      const rate = state.isViewTilting ? 22 : 11;
+      const blend = 1 - Math.exp(-rate * tiltDt);
+      vt.pitch += (vt.targetPitch - vt.pitch) * blend;
+      vt.yaw += (vt.targetYaw - vt.yaw) * blend;
+      if (!state.isViewTilting && Math.abs(vt.targetPitch - restPitch) < 0.0005 && Math.abs(vt.targetYaw) < 0.0005) {
+        if (Math.abs(vt.pitch - restPitch) < 0.0008 && Math.abs(vt.yaw) < 0.0008) {
+          vt.pitch = restPitch;
+          vt.yaw = 0;
+          vt.lastTime = 0;
+        } else {
+          tiltAnimating = true;
+        }
+      } else {
+        tiltAnimating =
+          Math.abs(vt.targetPitch - vt.pitch) > 0.0008 ||
+          Math.abs(vt.targetYaw - vt.yaw) > 0.0008 ||
+          state.isViewTilting;
+      }
+    } else {
+      vt.pitch = restPitch;
+      vt.yaw = 0;
+      vt.lastTime = 0;
+    }
+
+    const dragLiftActive = Boolean(state.dragGroup && (now - state.dragPickupTime < 150));
+    const hasAnimations = dragLiftActive || tiltAnimating || state.snapFlashes.length > 0 || state.winCelebration !== null || state.scatterAnims.length > 0 || state.flipAnims.length > 0 || state.solvedHoverAnimating || state.isMiddleParting;
     if (!state.needsRender && !hasAnimations) return;
     state.needsRender = false;
 
@@ -2787,15 +4926,32 @@
       return;
     }
 
-    ctx.translate(state.camera.x, state.camera.y);
-    ctx.scale(state.camera.zoom, state.camera.zoom);
+    const viewPitch = vt.pitch;
+    const viewYaw = vt.yaw;
+    const tiltedNow = viewPitch > 0.0004 || Math.abs(viewYaw) > 0.0004;
+    const tanViewPitch = viewPitch > 0.001 ? Math.tan(viewPitch) : 0;
 
     const invZoom = 1 / state.camera.zoom;
-    const viewPad = 24 * invZoom;
-    const viewMinX = -state.camera.x * invZoom - viewPad;
-    const viewMinY = -state.camera.y * invZoom - viewPad;
-    const viewMaxX = (viewW - state.camera.x) * invZoom + viewPad;
-    const viewMaxY = (viewH - state.camera.y) * invZoom + viewPad;
+    const viewPad = 24 * invZoom + (tiltedNow ? (state.puzzle.avgCellSize || 80) * 1.8 : 0);
+    let viewMinX, viewMinY, viewMaxX, viewMaxY;
+    if (tiltedNow) {
+      const sc0 = screenToWorld(0, 0);
+      const sc1 = screenToWorld(viewW, 0);
+      const sc2 = screenToWorld(viewW, viewH);
+      const sc3 = screenToWorld(0, viewH);
+      viewMinX = Math.min(sc0.x, sc1.x, sc2.x, sc3.x) - viewPad;
+      viewMinY = Math.min(sc0.y, sc1.y, sc2.y, sc3.y) - viewPad;
+      viewMaxX = Math.max(sc0.x, sc1.x, sc2.x, sc3.x) + viewPad;
+      viewMaxY = Math.max(sc0.y, sc1.y, sc2.y, sc3.y) + viewPad;
+    } else {
+      viewMinX = -state.camera.x * invZoom - viewPad;
+      viewMinY = -state.camera.y * invZoom - viewPad;
+      viewMaxX = (viewW - state.camera.x) * invZoom + viewPad;
+      viewMaxY = (viewH - state.camera.y) * invZoom + viewPad;
+    }
+
+    // Fake oblique top-down thickness/lift cues fade out gently as real 3D perspective takes over
+    const viewFlatBlend = Math.max(0, 1 - viewPitch / 0.55);
 
     const srcScale = state.imageScale;
     const srcW = state.sourceCanvas.width;
@@ -2804,8 +4960,23 @@
     const pieceScreenSize = state.puzzle.avgCellSize * state.camera.zoom;
     const detailedEdges = pieceScreenSize >= 20;
     const showInternalSeams = pieceScreenSize >= 12;
+    const slabBaseThickness = Math.max(2.2, Math.min(4.0, (state.puzzle.avgCellSize || 80) * 0.036));
+    const cardThickness = (showInternalSeams || viewPitch > 0.03) ? slabBaseThickness : 0;
+    const totalGroupCount = state.groups.length;
+    const usePersp3D = tiltedNow || (!state.solved && cardThickness > 0 && totalGroupCount <= 100);
+
+    if (!usePersp3D) {
+      ctx.translate(state.camera.x, state.camera.y);
+      ctx.scale(state.camera.zoom, state.camera.zoom);
+    }
+    const slabHeightWorld = slabBaseThickness * 1.65;
+    const unitHeightWorld = slabHeightWorld / 0.28;
     const boardCx = state.puzzle.boardW / 2;
     const boardCy = state.puzzle.boardH / 2;
+    if (state.stackDirty) {
+      updateRestingPileSupport();
+      state.stackDirty = false;
+    }
     let scatterMap = null;
     if (state.scatterAnims.length) {
       scatterMap = new Map();
@@ -2814,30 +4985,52 @@
       }
     }
 
-    for (let gi = 0; gi < state.groups.length; gi++) {
-      const group = state.groups[gi];
-      const isCelebratingGroup = Boolean(state.winCelebration && state.groups.length === 1 && gi === 0);
+    let drawGroups = state.groups;
+    const lowerRenderedList = [];
+    if (state.dragGroup && state.dragCoverGroups.length) {
+      const coverSet = new Set(state.dragCoverGroups);
+      drawGroups = [];
+      for (let gi = 0; gi < state.groups.length; gi++) {
+        if (!coverSet.has(state.groups[gi])) {
+          drawGroups.push(state.groups[gi]);
+        }
+      }
+      for (let ci = 0; ci < state.dragCoverGroups.length; ci++) {
+        if (state.groups.indexOf(state.dragCoverGroups[ci]) !== -1) {
+          drawGroups.push(state.dragCoverGroups[ci]);
+        }
+      }
+    }
+
+    for (let gi = 0; gi < drawGroups.length; gi++) {
+      const group = drawGroups[gi];
+      const isCelebratingGroup = Boolean(state.winCelebration && state.groups.length === 1 && state.groups[0] === group);
       const scatterAnim = scatterMap ? scatterMap.get(group.id) : null;
+      const flipAnim = flipMap ? flipMap.get(group.id) : null;
+      const isDragged = group === state.dragGroup;
       let drawX = group.x;
       let drawY = group.y;
       let drawAngleDeg = group.angleDeg;
+      let scatterPose = null;
       let scatterLift = 0;
-      let scatterScaleX = 1;
-      let scatterScaleY = 1;
       if (scatterAnim) {
-        const pose = evalScatterAnimPose(scatterAnim, now);
-        drawX = pose.x;
-        drawY = pose.y;
-        drawAngleDeg = pose.angleDeg;
-        scatterLift = pose.lift;
-        scatterScaleX = pose.scaleX;
-        scatterScaleY = pose.scaleY;
+        scatterPose = evalScatterAnimPose(scatterAnim);
+        drawX = scatterPose.x;
+        drawY = scatterPose.y;
+        drawAngleDeg = scatterPose.angleDeg;
+        scatterLift = scatterPose.lift;
+      } else if (!isDragged && !state.solved && group.restPose) {
+        scatterPose = group.restPose;
+        scatterLift = scatterPose.lift;
       }
+      const flipPose = flipAnim ? evalFlipAnimPose(flipAnim, now) : null;
+      const visualFaceDown = flipPose ? flipPose.visualFaceDown : Boolean(group.faceDown);
 
       const wb = getGroupWorldBounds(group);
       if (
         !isCelebratingGroup &&
         !scatterAnim &&
+        !flipAnim &&
         (wb.maxX < viewMinX ||
         wb.minX > viewMaxX ||
         wb.maxY < viewMinY ||
@@ -2846,7 +5039,27 @@
         continue;
       }
 
-      const isDragged = group === state.dragGroup;
+      let dragLift = 0;
+      if (isDragged) {
+        const dlT = Math.min(1, Math.max(0, (now - state.dragPickupTime) / 120));
+        dragLift = 1 - Math.pow(1 - dlT, 2);
+        if (!scatterPose) {
+          const dragLiftScale = 1 + 0.085 * dragLift;
+          scatterPose = {
+            x: drawX,
+            y: drawY,
+            angleDeg: drawAngleDeg,
+            lift: dragLift,
+            liftScale: dragLiftScale,
+            scaleX: dragLiftScale,
+            scaleY: dragLiftScale,
+            skewX: 0,
+            skewY: 0,
+            tiltDirRad: 0
+          };
+          scatterLift = dragLift;
+        }
+      }
       // Map viewport world AABB into group-local bounds for fast piece culling
       const localViewBox = getRotatedBounds(
         {
@@ -2907,64 +5120,652 @@
         }
       }
 
-      // 1. Fast drop shadow pass in consistent world down-right direction
-      if (isDragged || isExpanded || scatterLift > 0.001 || pieceScreenSize >= 10) {
-        const shadowDx = isDragged ? 6 : (isExpanded ? 3.4 : (2.2 + 10 * scatterLift));
-        const shadowDy = isDragged ? 10 : (isExpanded ? 5.2 : (3.4 + 15 * scatterLift));
-        ctx.save();
-        ctx.translate(drawX + shadowDx, drawY + shadowDy);
-        if (angleRad !== 0) ctx.rotate(angleRad);
-        if (scatterLift > 0.001) applyGroup3DLift(ctx, group, scatterScaleX, scatterScaleY);
-        const shadowAlpha = isDragged ? 0.42 : (isExpanded ? 0.30 : (0.25 + 0.14 * scatterLift));
-        ctx.fillStyle = `rgba(0, 0, 0, ${shadowAlpha})`;
-        for (let pi = 0; pi < visiblePieces.length; pi++) {
-          const piece = visiblePieces[pi];
-          if (isExpanded) {
-            const xf = pieceTransforms[pi];
-            ctx.save();
-            if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
-            ctx.fill(piece.path);
-            ctx.restore();
-          } else {
-            ctx.fill(piece.path);
+      const flipLift = flipPose ? flipPose.lift : 0;
+      const has3DXform = scatterLift > 0.001 || flipPose !== null || Boolean(group.faceDown);
+      const shadowBaseZ = scatterPose && scatterPose.hBase !== undefined ? scatterPose.hBase : scatterLift;
+      const shadowTipZ = scatterPose && scatterPose.hTip !== undefined ? scatterPose.hTip : scatterLift;
+      const zMean = (shadowBaseZ + shadowTipZ) * 0.5;
+      const lbGroup = group.localBounds;
+      const groupCenterW = localToWorld(
+        group,
+        (lbGroup.minX + lbGroup.maxX) * 0.5,
+        (lbGroup.minY + lbGroup.maxY) * 0.5
+      );
+      const pcx = (scatterPose && scatterPose.pivX !== undefined) ? scatterPose.pivX : groupCenterW.x;
+      const pcy = (scatterPose && scatterPose.pivY !== undefined) ? scatterPose.pivY : groupCenterW.y;
+      let slopeX_w = 0;
+      let slopeY_w = 0;
+      let H_center = 0;
+      if (isDragged) {
+        let maxUnderH = 0;
+        for (let li = 0; li < lowerRenderedList.length; li++) {
+          const lg = lowerRenderedList[li];
+          if (
+            lg.wb.maxX < wb.minX - 6 || lg.wb.minX > wb.maxX + 6 ||
+            lg.wb.maxY < wb.minY - 6 || lg.wb.minY > wb.maxY + 6
+          ) {
+            continue;
+          }
+          const topH = lg.H_center + lg.topOffsetW;
+          if (topH > maxUnderH) maxUnderH = topH;
+        }
+        const targetDragH = Math.max(1.65 * slabHeightWorld, maxUnderH + 0.85 * slabHeightWorld) * dragLift;
+        const dhDt = state.dragHeightLastTime ? Math.max(0.001, Math.min(0.05, (now - state.dragHeightLastTime) / 1000)) : (1 / 60);
+        state.dragHeightLastTime = now;
+        const dhBlend = 1 - Math.exp(-18 * dhDt);
+        state.dragHeightW += (targetDragH - state.dragHeightW) * dhBlend;
+        if (Math.abs(targetDragH - state.dragHeightW) > 0.15) {
+          state.needsRender = true;
+        }
+        H_center = state.dragHeightW + flipLift * slabHeightWorld;
+      } else if (scatterPose && scatterPose.slopeWx !== undefined) {
+        slopeX_w = scatterPose.slopeWx * unitHeightWorld;
+        slopeY_w = scatterPose.slopeWy * unitHeightWorld;
+        H_center = (Math.max(0, scatterPose.zCenter) + flipLift * 0.28) * unitHeightWorld;
+      } else {
+        H_center = (zMean + flipLift * 0.28) * unitHeightWorld;
+      }
+      const lightX = state.light.dirX;
+      const lightY = state.light.dirY;
+      const flipEdgeMag = flipPose ? (flipPose.edgeFactor * cardThickness * 2.2 * (flipPose.signedScaleX >= 0 ? -1 : 1)) : 0;
+      const thickDx = cardThickness > 0
+        ? (cardThickness * 0.55 * lightX * (flipPose ? flipPose.scaleWidth : 1) + Math.cos(angleRad) * flipEdgeMag)
+        : 0;
+      const thickDy = cardThickness > 0
+        ? (cardThickness * 1.05 * lightY * (1 + 0.22 * (shadowTipZ - shadowBaseZ)) + Math.sin(angleRad) * flipEdgeMag)
+        : 0;
+      const baseThickDx = thickDx * viewFlatBlend;
+      const baseThickDy = thickDy * viewFlatBlend;
+
+      const applyPlaneAtPivot = (
+        targetCtx,
+        cxW,
+        cyW,
+        gx,
+        gy,
+        gAngleRad,
+        sXw,
+        sYw,
+        hCWorld,
+        dxBase,
+        dyBase,
+        gObj,
+        gScatter,
+        gFlip,
+        gHas3D,
+        flatPlane,
+        preMat = null
+      ) => {
+        if (!usePersp3D) {
+          targetCtx.translate(cxW + dxBase, cyW + dyBase);
+          if (preMat) {
+            targetCtx.transform(preMat[0], preMat[1], preMat[2], preMat[3], 0, 0);
+          }
+          targetCtx.translate(gx - cxW, gy - cyW);
+          if (gAngleRad !== 0) targetCtx.rotate(gAngleRad);
+          if (gHas3D) applyGroup3DLift(targetCtx, gObj, gScatter, gFlip);
+          return;
+        }
+        applyPerspectivePlane(
+          targetCtx,
+          viewW,
+          viewH,
+          cxW + dxBase,
+          cyW + dyBase,
+          gx + dxBase,
+          gy + dyBase,
+          gAngleRad,
+          flatPlane ? 0 : sXw,
+          flatPlane ? 0 : sYw,
+          flatPlane ? 0 : hCWorld,
+          gObj,
+          gScatter,
+          gFlip,
+          gHas3D,
+          preMat
+        );
+      };
+
+      const lbDraw = group.localBounds;
+      const mirrorSumX = (group.faceDown && !flipPose) ? (lbDraw.minX + lbDraw.maxX) : null;
+      const cosDraw = Math.cos(angleRad);
+      const sinDraw = Math.sin(angleRad);
+      const localToDrawWorld = (lx, ly) => {
+        const mx = mirrorSumX !== null ? mirrorSumX - lx : lx;
+        return { x: drawX + cosDraw * mx - sinDraw * ly, y: drawY + sinDraw * mx + cosDraw * ly };
+      };
+      const hAtWorld = (wx, wy) => Math.max(0, H_center + slopeX_w * (wx - pcx) + slopeY_w * (wy - pcy));
+      const topOffsetEarly = cardThickness > 0 ? slabHeightWorld : 0;
+
+      // Tilted view: project every piece around its own center (and tessellate large on-screen
+      // pieces into tiles) so the affine approximation of true perspective never stretches textures.
+      const perPieceCenters = (usePersp3D && (tiltedNow || H_center > 0.01 || topOffsetEarly > 0.01))
+        ? visiblePieces.map((piece) => {
+          const wp = localToDrawWorld(piece.centerX, piece.centerY);
+          const hp = hAtWorld(wp.x, wp.y);
+          const info = getPerspInfoAt(wp.x, wp.y, hp + topOffsetEarly, viewW, viewH);
+          const maxDim = Math.max(piece.bbox.w, piece.bbox.h);
+          const screenSize = maxDim * state.camera.zoom * info.persp;
+          let skip = info.dist < info.D * 0.42;
+          if (!skip) {
+            const r = screenSize * 1.2 + 8;
+            if (info.x < -r || info.x > viewW + r || info.y < -r || info.y > viewH + r) skip = true;
+          }
+          const n = tiltedNow ? Math.max(1, Math.min(5, Math.ceil(screenSize / 130))) : 1;
+          return { x: wp.x, y: wp.y, h: hp, skip, n };
+        })
+        : null;
+
+      const getPieceTiles = (pi, cap = 5) => {
+        if (!perPieceCenters) return [null];
+        const pc = perPieceCenters[pi];
+        if (pc.skip) return [];
+        const n = isExpanded ? 1 : Math.min(cap, pc.n);
+        if (n <= 1) return [null];
+        const key = 'tiles' + n;
+        if (pc[key]) return pc[key];
+        const b = visiblePieces[pi].bbox;
+        const tw = b.w / n;
+        const th = b.h / n;
+        const ov = 0.9 / Math.max(0.05, state.camera.zoom);
+        const tiles = [];
+        for (let ty = 0; ty < n; ty++) {
+          for (let tx = 0; tx < n; tx++) {
+            const wp = localToDrawWorld(b.x + (tx + 0.5) * tw, b.y + (ty + 0.5) * th);
+            tiles.push({
+              wx: wp.x,
+              wy: wp.y,
+              h: hAtWorld(wp.x, wp.y),
+              rx: b.x + tx * tw - ov,
+              ry: b.y + ty * th - ov,
+              rw: tw + 2 * ov,
+              rh: th + 2 * ov
+            });
           }
         }
-        ctx.restore();
+        pc[key] = tiles;
+        return tiles;
+      };
+
+      const applyPieceTileTransform = (targetCtx, pi, tile, hOffW, dxB, dyB) => {
+        const pc = perPieceCenters[pi];
+        if (pc.skip) {
+          targetCtx.scale(0, 0);
+          return;
+        }
+        if (tile) {
+          applyPlaneAtPivot(
+            targetCtx, tile.wx, tile.wy, drawX, drawY, angleRad,
+            slopeX_w, slopeY_w, tile.h + hOffW, dxB, dyB,
+            group, scatterPose, flipPose, has3DXform, false
+          );
+          targetCtx.beginPath();
+          targetCtx.rect(tile.rx, tile.ry, tile.rw, tile.rh);
+          targetCtx.clip();
+        } else {
+          applyPlaneAtPivot(
+            targetCtx, pc.x, pc.y, drawX, drawY, angleRad,
+            slopeX_w, slopeY_w, pc.h + hOffW, dxB, dyB,
+            group, scatterPose, flipPose, has3DXform, false
+          );
+        }
+      };
+
+      const hasTiltSlope = !isDragged && !isExpanded && (Math.abs(slopeX_w) > 0.0005 || Math.abs(slopeY_w) > 0.0005);
+      const clampSh = (v) => Math.max(-0.35, Math.min(0.45, v));
+      const tiltShadowMat = hasTiltSlope
+        ? [
+          1 + clampSh(lightX * slopeX_w),
+          clampSh(lightY * slopeX_w),
+          clampSh(lightX * slopeY_w),
+          1 + clampSh(lightY * slopeY_w)
+        ]
+        : null;
+
+      const drawShadowPass = (targetCtx, dx, dy, alpha, withHinge, hPlaneW = 0, flatPlane = true, preMat = null) => {
+        if (perPieceCenters && isExpanded) {
+          targetCtx.fillStyle = `rgba(0, 0, 0, ${alpha})`;
+          for (let pi = 0; pi < visiblePieces.length; pi++) {
+            const piece = visiblePieces[pi];
+            const pc = perPieceCenters[pi];
+            if (pc.skip) continue;
+            const ph = flatPlane ? hPlaneW : Math.max(0, hPlaneW + (pc.h - H_center));
+            targetCtx.save();
+            applyPlaneAtPivot(
+              targetCtx, pc.x, pc.y, drawX, drawY, angleRad,
+              slopeX_w, slopeY_w, ph, dx, dy,
+              group, scatterPose, flipPose, has3DXform, flatPlane, preMat
+            );
+            const xf = pieceTransforms[pi];
+            if (xf.amount > 0.0005) applyPieceCelebrationTransform(targetCtx, piece, xf);
+            targetCtx.fill(piece.path);
+            targetCtx.restore();
+          }
+          return;
+        }
+        targetCtx.save();
+        applyPlaneAtPivot(
+          targetCtx, pcx, pcy, drawX, drawY, angleRad,
+          slopeX_w, slopeY_w, hPlaneW, dx, dy,
+          group, scatterPose, flipPose, has3DXform, flatPlane, preMat
+        );
+        if (has3DXform && withHinge && !preMat) {
+          applyGroup3DHingeShadow(targetCtx, group, scatterPose);
+        }
+        targetCtx.fillStyle = `rgba(0, 0, 0, ${alpha})`;
+        if (isExpanded) {
+          for (let pi = 0; pi < visiblePieces.length; pi++) {
+            const piece = visiblePieces[pi];
+            const xf = pieceTransforms[pi];
+            targetCtx.save();
+            if (xf.amount > 0.0005) applyPieceCelebrationTransform(targetCtx, piece, xf);
+            targetCtx.fill(piece.path);
+            targetCtx.restore();
+          }
+        } else {
+          const unified = getGroupUnifiedPath(group);
+          if (unified) {
+            targetCtx.fill(unified);
+          }
+        }
+        targetCtx.restore();
+      };
+
+      // 1. Drop shadow pass: dynamic height-reactive shadows onto lower pieces & table
+      //    (flat pieces resting directly on the table sit flush on their extruded 3D cardboard base)
+      const castsShadow = isDragged || isExpanded || flipPose !== null ||
+        Boolean(scatterPose && (scatterPose.supportedInStack || scatterLift > 0.001));
+      if (castsShadow) {
+        const effectiveH = isDragged ? H_center : Math.max(0, hasTiltSlope ? H_center : zMean * unitHeightWorld);
+        const floorPadH = (!isDragged && !isExpanded && hasTiltSlope) ? (slabHeightWorld * 0.28) : 0;
+        const tableShadowDx = isExpanded
+          ? (baseThickDx + 2.6 * lightX)
+          : (hasTiltSlope
+            ? (Math.max(-96, Math.min(96, lightX * (effectiveH + floorPadH))) + 8 * lightX * flipLift)
+            : (baseThickDx + Math.max(-96, Math.min(96, lightX * (2.6 + effectiveH))) + 8 * lightX * flipLift));
+        const tableShadowDy = isExpanded
+          ? (baseThickDy + 4.2 * lightY)
+          : (hasTiltSlope
+            ? (Math.max(-115, Math.min(115, lightY * (effectiveH + floorPadH))) + 14 * lightY * flipLift)
+            : (baseThickDy + Math.max(-115, Math.min(115, lightY * (2.6 + effectiveH))) + 14 * lightY * flipLift));
+        const tableLayers = Math.max(0.24, effectiveH / Math.max(1, slabHeightWorld));
+        const tableAlpha = isExpanded
+          ? 0.28
+          : (isDragged
+            ? Math.max(0.18, Math.min(0.40, 0.36 - 0.015 * tableLayers))
+            : Math.max(0.16, Math.min(0.38, 0.30 - 0.008 * tableLayers + 0.10 * flipLift)));
+
+        const wbW = wb.maxX - wb.minX;
+        const wbH = wb.maxY - wb.minY;
+        const padWorld = 64 + Math.abs(tableShadowDx) + Math.abs(tableShadowDy) +
+          (Math.abs(H_center) + slabHeightWorld) * tanViewPitch + Math.abs(slopeX_w * wbW) + Math.abs(slopeY_w * wbH);
+
+        let overlappingLowers = null;
+        const allowComplexMask = isDragged || Boolean(scatterAnim) || Boolean(flipAnim) || totalGroupCount <= 90;
+        if (allowComplexMask && !isExpanded && (isDragged || (scatterPose && scatterPose.supportedInStack)) && lowerRenderedList.length && (pieceScreenSize >= 14 || viewPitch > 0.03)) {
+          overlappingLowers = [];
+          for (let li = 0; li < lowerRenderedList.length; li++) {
+            const lg = lowerRenderedList[li];
+            if (
+              lg.wb.maxX < wb.minX - padWorld || lg.wb.minX > wb.maxX + padWorld ||
+              lg.wb.maxY < wb.minY - padWorld || lg.wb.minY > wb.maxY + padWorld
+            ) {
+              continue;
+            }
+            overlappingLowers.push(lg);
+          }
+          if (overlappingLowers.length > 5) {
+            overlappingLowers = overlappingLowers.slice(overlappingLowers.length - 5);
+          }
+        }
+
+        if (overlappingLowers && overlappingLowers.length) {
+          const wx0 = wb.minX - padWorld;
+          const wy0 = wb.minY - padWorld;
+          const wx1 = wb.maxX + padWorld;
+          const wy1 = wb.maxY + padWorld;
+          let sx0, sy0, sx1, sy1;
+          if (usePersp3D) {
+            const hTopBound = Math.max(0, H_center + slabHeightWorld);
+            const pts = [
+              worldToTiltedScreen(wx0, wy0, viewW, viewH, 0),
+              worldToTiltedScreen(wx1, wy0, viewW, viewH, 0),
+              worldToTiltedScreen(wx1, wy1, viewW, viewH, 0),
+              worldToTiltedScreen(wx0, wy1, viewW, viewH, 0),
+              worldToTiltedScreen(wx0, wy0, viewW, viewH, hTopBound),
+              worldToTiltedScreen(wx1, wy0, viewW, viewH, hTopBound),
+              worldToTiltedScreen(wx1, wy1, viewW, viewH, hTopBound),
+              worldToTiltedScreen(wx0, wy1, viewW, viewH, hTopBound)
+            ];
+            let minPx = Infinity, minPy = Infinity, maxPx = -Infinity, maxPy = -Infinity;
+            for (let ki = 0; ki < pts.length; ki++) {
+              if (pts[ki].x < minPx) minPx = pts[ki].x;
+              if (pts[ki].y < minPy) minPy = pts[ki].y;
+              if (pts[ki].x > maxPx) maxPx = pts[ki].x;
+              if (pts[ki].y > maxPy) maxPy = pts[ki].y;
+            }
+            sx0 = Math.max(0, Math.floor(minPx * dpr));
+            sy0 = Math.max(0, Math.floor(minPy * dpr));
+            sx1 = Math.min(canvas.width, Math.ceil(maxPx * dpr));
+            sy1 = Math.min(canvas.height, Math.ceil(maxPy * dpr));
+          } else {
+            sx0 = Math.max(0, Math.floor((wx0 * state.camera.zoom + state.camera.x) * dpr));
+            sy0 = Math.max(0, Math.floor((wy0 * state.camera.zoom + state.camera.y) * dpr));
+            sx1 = Math.min(canvas.width, Math.ceil((wx1 * state.camera.zoom + state.camera.x) * dpr));
+            sy1 = Math.min(canvas.height, Math.ceil((wy1 * state.camera.zoom + state.camera.y) * dpr));
+          }
+          const sw = sx1 - sx0;
+          const sh = sy1 - sy0;
+
+          if (sw > 0 && sh > 0) {
+            const { smCanvas, smCtx } = getShadowMaskCanvas(canvas.width, canvas.height);
+            const fillLowerGroupMask = (lg, topOnly) => {
+              const lPieces = lg.group.pieces;
+              const passCount = topOnly ? 1 : 2;
+              for (let pass = 0; pass < passCount; pass++) {
+                const pDx = pass === 1 ? lg.baseThickDx : 0;
+                const pDy = pass === 1 ? lg.baseThickDy : 0;
+                const pHOff = pass === 0 ? lg.topOffsetW : 0;
+                if (usePersp3D && lPieces.length > 1) {
+                  for (let lpi = 0; lpi < lPieces.length; lpi++) {
+                    const lp = lPieces[lpi];
+                    const lpw = localToWorld(lg.group, lp.centerX, lp.centerY);
+                    const lpH = Math.max(0, lg.H_center + lg.slopeX_w * (lpw.x - lg.pcx) + lg.slopeY_w * (lpw.y - lg.pcy)) + pHOff;
+                    smCtx.save();
+                    applyPlaneAtPivot(
+                      smCtx, lpw.x, lpw.y, lg.drawX, lg.drawY, lg.angleRad,
+                      lg.slopeX_w, lg.slopeY_w, lpH, pDx, pDy,
+                      lg.group, lg.scatterPose, lg.flipPose, lg.has3DXform, false
+                    );
+                    smCtx.fill(lp.path);
+                    smCtx.restore();
+                  }
+                } else {
+                  smCtx.save();
+                  applyPlaneAtPivot(
+                    smCtx, lg.pcx, lg.pcy, lg.drawX, lg.drawY, lg.angleRad,
+                    lg.slopeX_w, lg.slopeY_w, lg.H_center + pHOff, pDx, pDy,
+                    lg.group, lg.scatterPose, lg.flipPose, lg.has3DXform, false
+                  );
+                  for (let lpi = 0; lpi < lPieces.length; lpi++) {
+                    smCtx.fill(lPieces[lpi].path);
+                  }
+                  smCtx.restore();
+                }
+              }
+            };
+
+            const prepareSmCtx = () => {
+              smCtx.globalCompositeOperation = 'source-over';
+              smCtx.setTransform(1, 0, 0, 1, 0, 0);
+              smCtx.clearRect(sx0, sy0, sw, sh);
+              smCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+              if (!usePersp3D) {
+                smCtx.translate(state.camera.x, state.camera.y);
+                smCtx.scale(state.camera.zoom, state.camera.zoom);
+              }
+            };
+
+            // 1a. Table shadow (z = 0) masked outside all overlapping lower pieces
+            prepareSmCtx();
+            drawShadowPass(smCtx, tableShadowDx, tableShadowDy, tableAlpha, !isDragged, 0, true, tiltShadowMat);
+            smCtx.globalCompositeOperation = 'destination-out';
+            smCtx.fillStyle = '#000';
+            for (let oi = 0; oi < overlappingLowers.length; oi++) {
+              fillLowerGroupMask(overlappingLowers[oi], false);
+            }
+            smCtx.globalCompositeOperation = 'source-over';
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(smCanvas, sx0, sy0, sw, sh, sx0, sy0, sw, sh);
+            ctx.restore();
+
+            // 1b. Height-reactive stepped shadows cast directly onto each overlapping lower piece
+            for (let oi = 0; oi < overlappingLowers.length; oi++) {
+              const lg = overlappingLowers[oi];
+              const hLowerTop = lg.H_center + lg.topOffsetW;
+              const deltaH = effectiveH - hLowerTop;
+              if (deltaH <= -slabHeightWorld * 0.65) continue;
+              const gapH = hasTiltSlope
+                ? (Math.max(0, deltaH) + slabHeightWorld * 0.14)
+                : Math.max(slabHeightWorld * 0.2, deltaH);
+              const stepDx = (hasTiltSlope ? 0 : baseThickDx * 0.3) + Math.max(-52, Math.min(52, lightX * (hasTiltSlope ? gapH : (1.2 + gapH))));
+              const stepDy = (hasTiltSlope ? 0 : baseThickDy * 0.3) + Math.max(-52, Math.min(52, lightY * (hasTiltSlope ? gapH : (1.2 + gapH))));
+              const stepAlpha = Math.max(0.16, Math.min(0.32, 0.30 - 0.008 * (gapH / Math.max(1, slabHeightWorld))));
+
+              prepareSmCtx();
+              drawShadowPass(smCtx, stepDx, stepDy, stepAlpha, false, hLowerTop, true, tiltShadowMat);
+              smCtx.globalCompositeOperation = 'destination-in';
+              smCtx.fillStyle = '#000';
+              fillLowerGroupMask(lg, true);
+              if (oi + 1 < overlappingLowers.length) {
+                smCtx.globalCompositeOperation = 'destination-out';
+                for (let oj = oi + 1; oj < overlappingLowers.length; oj++) {
+                  fillLowerGroupMask(overlappingLowers[oj], false);
+                }
+              }
+              smCtx.globalCompositeOperation = 'source-over';
+              ctx.save();
+              ctx.setTransform(1, 0, 0, 1, 0, 0);
+              ctx.drawImage(smCanvas, sx0, sy0, sw, sh, sx0, sy0, sw, sh);
+              ctx.restore();
+            }
+          }
+        } else {
+          drawShadowPass(ctx, tableShadowDx, tableShadowDy, tableAlpha, !isDragged && !isExpanded, 0, true, tiltShadowMat);
+        }
       }
 
-      ctx.save();
-      ctx.translate(drawX, drawY);
-      if (angleRad !== 0) ctx.rotate(angleRad);
-      if (scatterLift > 0.001) applyGroup3DLift(ctx, group, scatterScaleX, scatterScaleY);
+      // 1.5 Extruded physical 3D cardboard solid mesh (real shaded side-wall quads)
+      const topOffsetW = cardThickness > 0 ? slabHeightWorld : 0;
+      if (cardThickness > 0) {
+        const useSolidMesh = !isExpanded && (tiltedNow || (pieceScreenSize >= 24 && totalGroupCount <= 400));
+        if (useSolidMesh) {
+          const wallPal = visualFaceDown ? CARD_WALL_PALETTE_BACK : CARD_WALL_PALETTE_FRONT;
+          const lightAngle = Math.atan2(-lightY, -lightX) - angleRad;
+          const mirrorNormSign = (group.faceDown && !flipPose) ? -1 : 1;
+          const localLx = Math.cos(lightAngle) * mirrorNormSign;
+          const localLy = Math.sin(lightAngle);
+          const buckets = Array.from({ length: 12 }, () => []);
+          const rimSegs = detailedEdges ? [] : null;
 
-      // 2. Clipped image fill pass
+          for (let pi = 0; pi < visiblePieces.length; pi++) {
+            const piece = visiblePieces[pi];
+            const pc = perPieceCenters ? perPieceCenters[pi] : null;
+            if (pc && pc.skip) continue;
+            const cxW = pc ? pc.x : pcx;
+            const cyW = pc ? pc.y : pcy;
+            const hBot = pc ? pc.h : H_center;
+
+            ctx.save();
+            applyPlaneAtPivot(
+              ctx, cxW, cyW, drawX, drawY, angleRad,
+              slopeX_w, slopeY_w, hBot, baseThickDx, baseThickDy,
+              group, scatterPose, flipPose, has3DXform, false
+            );
+            const mBot = ctx.getTransform();
+            ctx.restore();
+
+            ctx.save();
+            applyPlaneAtPivot(
+              ctx, cxW, cyW, drawX, drawY, angleRad,
+              slopeX_w, slopeY_w, hBot + topOffsetW, 0, 0,
+              group, scatterPose, flipPose, has3DXform, false
+            );
+            const mTop = ctx.getTransform();
+            ctx.restore();
+
+            const windingSign = (mBot.a * mBot.d - mBot.b * mBot.c) >= 0 ? 1 : -1;
+            const wallEdges = getPieceWallEdges(piece);
+            for (let ei = 0; ei < wallEdges.length; ei++) {
+              const edge = wallEdges[ei];
+              if (edge.neighborId >= 0 && piecesById[edge.neighborId].group === group) {
+                continue;
+              }
+              const segs = edge.segs;
+              for (let si = 0; si < segs.length; si++) {
+                const seg = segs[si];
+                const b0x = mBot.a * seg.x0 + mBot.c * seg.y0 + mBot.e;
+                const b0y = mBot.b * seg.x0 + mBot.d * seg.y0 + mBot.f;
+                const b1x = mBot.a * seg.x1 + mBot.c * seg.y1 + mBot.e;
+                const b1y = mBot.b * seg.x1 + mBot.d * seg.y1 + mBot.f;
+                const t0x = mTop.a * seg.x0 + mTop.c * seg.y0 + mTop.e;
+                const t0y = mTop.b * seg.x0 + mTop.d * seg.y0 + mTop.f;
+                const cross = ((b1x - b0x) * (t0y - b0y) - (b1y - b0y) * (t0x - b0x)) * windingSign;
+                if (cross <= 0.01) continue;
+                const t1x = mTop.a * seg.x1 + mTop.c * seg.y1 + mTop.e;
+                const t1y = mTop.b * seg.x1 + mTop.d * seg.y1 + mTop.f;
+                const dot = seg.nx * localLx + seg.ny * localLy;
+                const bi = Math.max(0, Math.min(11, Math.round(((dot + 1) * 0.5) * 11)));
+                buckets[bi].push(b0x, b0y, b1x, b1y, t1x, t1y, t0x, t0y);
+                if (rimSegs) {
+                  rimSegs.push(b0x, b0y, b1x, b1y);
+                }
+              }
+            }
+          }
+
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 0.85;
+          for (let bi = 0; bi < 12; bi++) {
+            const arr = buckets[bi];
+            if (!arr.length) continue;
+            ctx.fillStyle = wallPal[bi];
+            ctx.strokeStyle = wallPal[bi];
+            ctx.beginPath();
+            for (let k = 0; k < arr.length; k += 8) {
+              ctx.moveTo(arr[k], arr[k + 1]);
+              ctx.lineTo(arr[k + 2], arr[k + 3]);
+              ctx.lineTo(arr[k + 4], arr[k + 5]);
+              ctx.lineTo(arr[k + 6], arr[k + 7]);
+              ctx.closePath();
+            }
+            ctx.fill();
+            ctx.stroke();
+          }
+          if (rimSegs && rimSegs.length) {
+            ctx.strokeStyle = 'rgba(20, 14, 10, 0.58)';
+            ctx.lineWidth = Math.max(0.75, 0.9 * dpr);
+            ctx.beginPath();
+            for (let k = 0; k < rimSegs.length; k += 4) {
+              ctx.moveTo(rimSegs[k], rimSegs[k + 1]);
+              ctx.lineTo(rimSegs[k + 2], rimSegs[k + 3]);
+            }
+            ctx.stroke();
+          }
+          ctx.restore();
+        } else {
+          ctx.save();
+          applyPlaneAtPivot(
+            ctx, pcx, pcy, drawX, drawY, angleRad,
+            slopeX_w, slopeY_w, H_center, baseThickDx, baseThickDy,
+            group, scatterPose, flipPose, has3DXform, false
+          );
+          ctx.fillStyle = visualFaceDown ? '#4c4138' : '#65513f';
+          ctx.strokeStyle = 'rgba(20, 14, 10, 0.58)';
+          ctx.lineWidth = Math.max(0.6, 0.8 * invZoom);
+          ctx.lineJoin = 'round';
+          for (let pi = 0; pi < visiblePieces.length; pi++) {
+            const piece = visiblePieces[pi];
+            if (isExpanded) {
+              const xf = pieceTransforms[pi];
+              ctx.save();
+              if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
+              ctx.fill(piece.path);
+              if (detailedEdges) ctx.stroke(piece.path);
+              ctx.restore();
+            } else {
+              ctx.fill(piece.path);
+              if (detailedEdges) ctx.stroke(piece.path);
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      let tiltShadeGrad = null;
+      if (scatterPose && scatterPose.hasHingeTilt && scatterPose.hDelta > 0.06) {
+        const lb = group.localBounds;
+        const lCx = (lb.minX + lb.maxX) / 2;
+        const lCy = (lb.minY + lb.maxY) / 2;
+        const tRot = scatterPose.tiltDirRad || 0;
+        const hSpan = getTiltHalfSpan(lb, tRot);
+        const gx = Math.cos(tRot) * hSpan;
+        const gy = Math.sin(tRot) * hSpan;
+        const worldLightRad = Math.atan2(-lightY, -lightX);
+        const localLightRad = worldLightRad - angleRad;
+        const lightFactor = 0.55 + 0.45 * Math.cos(tRot - localLightRad);
+        const shadeStrength = Math.min(1, Math.max(0.28, scatterPose.hDelta * 2.1 * Math.max(0.45, scatterPose.tiltMag)));
+        tiltShadeGrad = ctx.createLinearGradient(lCx - gx, lCy - gy, lCx + gx, lCy + gy);
+        tiltShadeGrad.addColorStop(0, `rgba(0, 0, 0, ${0.20 * shadeStrength * (1.2 - 0.4 * lightFactor)})`);
+        tiltShadeGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0)');
+        tiltShadeGrad.addColorStop(1, `rgba(255, 255, 255, ${0.18 * shadeStrength * Math.max(0.25, lightFactor)})`);
+      }
+
+      const setupPieceTopCtx = (pi, tile = null) => {
+        if (perPieceCenters) {
+          applyPieceTileTransform(ctx, pi, tile, topOffsetW, 0, 0);
+        }
+      };
+
+      if (!perPieceCenters) {
+        ctx.save();
+        applyPlaneAtPivot(
+          ctx, pcx, pcy, drawX, drawY, angleRad,
+          slopeX_w, slopeY_w, H_center + topOffsetW, 0, 0,
+          group, scatterPose, flipPose, has3DXform, false
+        );
+      }
+
+      // 2. Clipped image fill pass (or contrasting matte cardboard back if face down)
       for (let pi = 0; pi < visiblePieces.length; pi++) {
         const piece = visiblePieces[pi];
+        const faceTiles = getPieceTiles(pi);
+        for (let ti = 0; ti < faceTiles.length; ti++) {
         ctx.save();
+        setupPieceTopCtx(pi, faceTiles[ti]);
         if (isExpanded) {
           const xf = pieceTransforms[pi];
           if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
         }
         ctx.clip(piece.path);
 
-        // Expand blit rect slightly by 1.5px to avoid subpixel edge gaps
-        const pad = 1.5;
-        const bx = Math.max(0, piece.bbox.x - pad);
-        const by = Math.max(0, piece.bbox.y - pad);
-        const br = Math.min(state.puzzle.boardW, piece.bbox.x + piece.bbox.w + pad);
-        const bb = Math.min(state.puzzle.boardH, piece.bbox.y + piece.bbox.h + pad);
-        const bw = br - bx;
-        const bh = bb - by;
+        if (visualFaceDown) {
+          const bs = state.backingStyle;
+          ctx.fillStyle = (bs && (bs.pattern || bs.baseColor)) || '#7c90a0';
+          ctx.fillRect(piece.bbox.x - 2, piece.bbox.y - 2, piece.bbox.w + 4, piece.bbox.h + 4);
+          if (bs && bs.innerRim && detailedEdges) {
+            ctx.strokeStyle = bs.innerRim;
+            ctx.lineWidth = Math.max(1.5, 2.4 * invZoom);
+            ctx.stroke(piece.path);
+          }
+        } else {
+          // Expand blit rect slightly by 1.5px to avoid subpixel edge gaps
+          const pad = 1.5;
+          const bx = Math.max(0, piece.bbox.x - pad);
+          const by = Math.max(0, piece.bbox.y - pad);
+          const br = Math.min(state.puzzle.boardW, piece.bbox.x + piece.bbox.w + pad);
+          const bb = Math.min(state.puzzle.boardH, piece.bbox.y + piece.bbox.h + pad);
+          const bw = br - bx;
+          const bh = bb - by;
 
-        if (bw > 0 && bh > 0) {
-          const sx = Math.max(0, bx * srcScale);
-          const sy = Math.max(0, by * srcScale);
-          const sw = Math.min(srcW - sx, bw * srcScale);
-          const sh = Math.min(srcH - sy, bh * srcScale);
+          if (bw > 0 && bh > 0) {
+            const sx = Math.max(0, bx * srcScale);
+            const sy = Math.max(0, by * srcScale);
+            const sw = Math.min(srcW - sx, bw * srcScale);
+            const sh = Math.min(srcH - sy, bh * srcScale);
 
-          ctx.drawImage(state.sourceCanvas, sx, sy, sw, sh, bx, by, bw, bh);
+            ctx.drawImage(state.sourceCanvas, sx, sy, sw, sh, bx, by, bw, bh);
+          }
+        }
+        if (tiltShadeGrad) {
+          ctx.fillStyle = tiltShadeGrad;
+          ctx.fillRect(piece.bbox.x - 2, piece.bbox.y - 2, piece.bbox.w + 4, piece.bbox.h + 4);
         }
         ctx.restore();
+        }
       }
 
       // 3. Edge outlines & bevels
@@ -2977,6 +5778,7 @@
           const xf = pieceTransforms[pi];
           const sepAlpha = Math.min(1, xf.amount / 0.12);
           ctx.save();
+          setupPieceTopCtx(pi);
           if (xf.amount > 0.0005) applyPieceCelebrationTransform(ctx, piece, xf);
           for (let s = 0; s < piece.sides.length; s++) {
             const side = piece.sides[s];
@@ -3004,43 +5806,87 @@
       } else {
         for (let pi = 0; pi < visiblePieces.length; pi++) {
           const piece = visiblePieces[pi];
-          for (let s = 0; s < piece.sides.length; s++) {
-            const side = piece.sides[s];
-            const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
+          const edgeTiles = getPieceTiles(pi);
+          for (let ti = 0; ti < edgeTiles.length; ti++) {
+          if (perPieceCenters) {
+            ctx.save();
+            setupPieceTopCtx(pi, edgeTiles[ti]);
+          }
+          if (group.pieces.length === 1 && celGlowAlpha <= 0 && (!detailedEdges || totalGroupCount > 400)) {
+            if (isDragged) {
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+              ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+              ctx.stroke(piece.path);
+            }
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+            ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
+            ctx.stroke(piece.path);
+          } else {
+            for (let s = 0; s < piece.sides.length; s++) {
+              const side = piece.sides[s];
+              const isConnected = side.neighborId >= 0 && piecesById[side.neighborId].group === group;
 
-            if (isConnected) {
-              if (showInternalSeams && piece.id < side.neighborId) {
-                ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
-                ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
-                ctx.stroke(side.edgePath);
-              }
-              if (celGlowAlpha > 0 && piece.id < side.neighborId) {
-                ctx.strokeStyle = `rgba(110, 231, 183, ${celGlowAlpha * 0.65})`;
-                ctx.lineWidth = Math.max(1.8, 2.8 * invZoom);
-                ctx.stroke(side.edgePath);
-              }
-            } else {
-              if (detailedEdges || isDragged) {
-                ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
-                ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
-                ctx.stroke(side.edgePath);
-              }
+              if (isConnected) {
+                if (showInternalSeams && piece.id < side.neighborId) {
+                  ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+                  ctx.lineWidth = Math.max(0.5, 0.7 * invZoom);
+                  ctx.stroke(side.edgePath);
+                }
+                if (celGlowAlpha > 0 && piece.id < side.neighborId) {
+                  ctx.strokeStyle = `rgba(110, 231, 183, ${celGlowAlpha * 0.65})`;
+                  ctx.lineWidth = Math.max(1.8, 2.8 * invZoom);
+                  ctx.stroke(side.edgePath);
+                }
+              } else {
+                if (detailedEdges || isDragged) {
+                  ctx.strokeStyle = isDragged ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+                  ctx.lineWidth = Math.max(1.2, 2.0 * invZoom);
+                  ctx.stroke(side.edgePath);
+                }
 
-              ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
-              ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
-              ctx.stroke(side.edgePath);
-
-              if (celGlowAlpha > 0) {
-                ctx.strokeStyle = `rgba(250, 204, 21, ${celGlowAlpha * 0.85})`;
-                ctx.lineWidth = Math.max(2.5, 4.0 * invZoom);
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+                ctx.lineWidth = Math.max(0.8, 1.0 * invZoom);
                 ctx.stroke(side.edgePath);
+
+                if (celGlowAlpha > 0) {
+                  ctx.strokeStyle = `rgba(250, 204, 21, ${celGlowAlpha * 0.85})`;
+                  ctx.lineWidth = Math.max(2.5, 4.0 * invZoom);
+                  ctx.stroke(side.edgePath);
+                }
               }
             }
+          }
+          if (perPieceCenters) {
+            ctx.restore();
+          }
           }
         }
       }
 
-      ctx.restore();
+      if (!perPieceCenters) {
+        ctx.restore();
+      }
+
+      if (!state.solved && (pieceScreenSize >= 14 || viewPitch > 0.03)) {
+        lowerRenderedList.push({
+          group,
+          pcx,
+          pcy,
+          drawX,
+          drawY,
+          H_center,
+          topOffsetW,
+          slopeX_w,
+          slopeY_w,
+          baseThickDx,
+          baseThickDy,
+          angleRad,
+          scatterPose,
+          flipPose,
+          has3DXform,
+          wb
+        });
+      }
     }
 
     // 4. Snap flash animations along newly merged seams
@@ -3054,8 +5900,19 @@
       const alpha = (1 - t) * 0.9;
 
       ctx.save();
-      ctx.translate(flash.group.x, flash.group.y);
-      if (flash.group.angleDeg) ctx.rotate(flash.group.angleDeg * (Math.PI / 180));
+      if (usePersp3D) {
+        const flb = flash.group.localBounds;
+        const fcw = localToWorld(flash.group, (flb.minX + flb.maxX) * 0.5, (flb.minY + flb.maxY) * 0.5);
+        applyPerspectivePlane(
+          ctx, viewW, viewH, fcw.x, fcw.y,
+          flash.group.x, flash.group.y, (flash.group.angleDeg || 0) * (Math.PI / 180),
+          0, 0, cardThickness > 0 ? slabHeightWorld : 0,
+          flash.group, null, null, false
+        );
+      } else {
+        ctx.translate(flash.group.x, flash.group.y);
+        if (flash.group.angleDeg) ctx.rotate(flash.group.angleDeg * (Math.PI / 180));
+      }
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = `rgba(110, 231, 183, ${alpha})`;
