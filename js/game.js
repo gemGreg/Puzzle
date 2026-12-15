@@ -798,6 +798,33 @@
     };
   }
 
+  function isWorldPointInGroup(g, wx, wy) {
+    const local = worldToGroupLocal(g, wx, wy);
+    const lx = local.x;
+    const ly = local.y;
+    if (
+      lx < g.localBounds.minX ||
+      lx > g.localBounds.maxX ||
+      ly < g.localBounds.minY ||
+      ly > g.localBounds.maxY
+    ) {
+      return false;
+    }
+    for (let j = 0; j < g.pieces.length; j++) {
+      const p = g.pieces[j];
+      if (
+        lx >= p.bbox.x &&
+        lx <= p.bbox.x + p.bbox.w &&
+        ly >= p.bbox.y &&
+        ly <= p.bbox.y + p.bbox.h &&
+        ctx.isPointInPath(p.path, lx, ly)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Pixel-accurate hit-test of pieces across all groups from top to bottom.
    * Uses identity transform on ctx so Path2D matches local board coordinates directly.
@@ -809,32 +836,10 @@
 
     // state.groups is kept sorted ascending by z-order (last element is on top)
     for (let i = state.groups.length - 1; i >= 0; i--) {
-      const g = state.groups[i];
-      const local = worldToGroupLocal(g, wx, wy);
-      const lx = local.x;
-      const ly = local.y;
-      if (
-        lx < g.localBounds.minX ||
-        lx > g.localBounds.maxX ||
-        ly < g.localBounds.minY ||
-        ly > g.localBounds.maxY
-      ) {
-        continue;
+      if (isWorldPointInGroup(state.groups[i], wx, wy)) {
+        found = state.groups[i];
+        break;
       }
-      for (let j = 0; j < g.pieces.length; j++) {
-        const p = g.pieces[j];
-        if (
-          lx >= p.bbox.x &&
-          lx <= p.bbox.x + p.bbox.w &&
-          ly >= p.bbox.y &&
-          ly <= p.bbox.y + p.bbox.h &&
-          ctx.isPointInPath(p.path, lx, ly)
-        ) {
-          found = g;
-          break;
-        }
-      }
-      if (found) break;
     }
 
     ctx.restore();
@@ -1344,38 +1349,60 @@
     }
   }
 
+  function groupsVisiblyOverlap(groupA, boundsA, groupB, boundsB) {
+    const ix0 = Math.max(boundsA.minX, boundsB.minX);
+    const iy0 = Math.max(boundsA.minY, boundsB.minY);
+    const ix1 = Math.min(boundsA.maxX, boundsB.maxX);
+    const iy1 = Math.min(boundsA.maxY, boundsB.maxY);
+    const ow = ix1 - ix0;
+    const oh = iy1 - iy0;
+    if (ow <= 6 || oh <= 6) return false;
+
+    const cols = Math.max(5, Math.min(12, Math.ceil(ow / 8)));
+    const rows = Math.max(5, Math.min(12, Math.ceil(oh / 8)));
+    const stepX = ow / cols;
+    const stepY = oh / rows;
+
+    for (let r = 0; r < rows; r++) {
+      const wy = iy0 + (r + 0.5) * stepY;
+      for (let c = 0; c < cols; c++) {
+        const wx = ix0 + (c + 0.5) * stepX;
+        if (isWorldPointInGroup(groupA, wx, wy) && isWorldPointInGroup(groupB, wx, wy)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function nudgeOverlappingGroupsOnPickup(pickedGroup) {
     if (!state.puzzle || state.solved || !pickedGroup) return;
     const now = performance.now();
     const pickedBounds = getGroupWorldBounds(pickedGroup);
-    const pickedW = Math.max(1, pickedBounds.maxX - pickedBounds.minX);
-    const pickedH = Math.max(1, pickedBounds.maxY - pickedBounds.minY);
     const pickedCx = (pickedBounds.minX + pickedBounds.maxX) / 2;
     const pickedCy = (pickedBounds.minY + pickedBounds.maxY) / 2;
     const pickedZ = pickedGroup.zIndex;
     const avgCell = state.puzzle.avgCellSize || 80;
 
     const candidates = [];
-    for (let i = 0; i < state.groups.length; i++) {
-      const other = state.groups[i];
-      if (other === pickedGroup || other.zIndex <= pickedZ) continue;
-      if (other.pieces.length >= 4 || isLargeUprightGroup(other)) continue;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    try {
+      for (let i = 0; i < state.groups.length; i++) {
+        const other = state.groups[i];
+        if (other === pickedGroup || other.zIndex <= pickedZ) continue;
+        if (other.pieces.length >= 4 || isLargeUprightGroup(other)) continue;
 
-      const ob = getGroupWorldBounds(other);
-      const ow = Math.min(pickedBounds.maxX, ob.maxX) - Math.max(pickedBounds.minX, ob.minX);
-      const oh = Math.min(pickedBounds.maxY, ob.maxY) - Math.max(pickedBounds.minY, ob.minY);
-      if (ow <= 4 || oh <= 4) continue;
+        const ob = getGroupWorldBounds(other);
+        if (!groupsVisiblyOverlap(pickedGroup, pickedBounds, other, ob)) continue;
 
-      const otherW = Math.max(1, ob.maxX - ob.minX);
-      const otherH = Math.max(1, ob.maxY - ob.minY);
-      const minArea = Math.min(pickedW * pickedH, otherW * otherH);
-      const overlapRatio = (ow * oh) / Math.max(1, minArea);
-      if (overlapRatio < 0.06) continue;
-
-      const ocx = (ob.minX + ob.maxX) / 2;
-      const ocy = (ob.minY + ob.maxY) / 2;
-      const distSq = (ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy);
-      candidates.push({ other, distSq });
+        const ocx = (ob.minX + ob.maxX) / 2;
+        const ocy = (ob.minY + ob.maxY) / 2;
+        const distSq = (ocx - pickedCx) * (ocx - pickedCx) + (ocy - pickedCy) * (ocy - pickedCy);
+        candidates.push({ other, distSq });
+      }
+    } finally {
+      ctx.restore();
     }
 
     if (!candidates.length) return;
