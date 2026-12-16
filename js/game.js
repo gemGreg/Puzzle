@@ -800,7 +800,7 @@
     return Boolean(
       group &&
       group.pieces.length >= state.largeLockMinPieces &&
-      angularDistanceDeg(group.angleDeg, 0) < 0.01
+      angularDistanceDeg(group.angleDeg, 0) < 1.5
     );
   }
 
@@ -3768,6 +3768,10 @@
     if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
       activeTouches.set(e.pointerId, pos);
       if (state.touchRotatePointerId !== -1 && state.dragGroup) {
+        if (isLargeUprightGroup(state.dragGroup)) {
+          state.touchRotatePointerId = -1;
+          return;
+        }
         const p1 = activeTouches.get(state.dragPointerId);
         const p2 = activeTouches.get(state.touchRotatePointerId);
         if (e.pointerId === state.touchRotatePointerId) {
@@ -3780,7 +3784,18 @@
             const deltaDeg = dRad * (180 / Math.PI) * 1.4;
             if (Math.abs(deltaDeg) > 0.01) {
               const pivotW = screenToWorld(p1.x, p1.y);
+              const isLargeGroup = state.lockLargeUpright && state.dragGroup.pieces.length >= state.largeLockMinPieces;
+              const prevDist0 = angularDistanceDeg(state.dragGroup.angleDeg, 0);
               rotateGroupAroundWorldPoint(state.dragGroup, pivotW.x, pivotW.y, deltaDeg, false);
+              if (isLargeGroup) {
+                const nextDist0 = angularDistanceDeg(state.dragGroup.angleDeg, 0);
+                // If a large group rotates into upright (within 3.5° of 0° or crossed 0°), snap to exact 0° and lock
+                if (nextDist0 <= 3.5 || (prevDist0 < 45 && nextDist0 < 45 && Math.sign(shortestAngleDeltaDeg(0, state.dragGroup.angleDeg - deltaDeg)) !== Math.sign(shortestAngleDeltaDeg(0, state.dragGroup.angleDeg)))) {
+                  const fixDelta = shortestAngleDeltaDeg(state.dragGroup.angleDeg, 0);
+                  rotateGroupAroundWorldPoint(state.dragGroup, pivotW.x, pivotW.y, fixDelta, false);
+                  state.touchRotatePointerId = -1;
+                }
+              }
               state.dragOffset = {
                 x: pivotW.x - state.dragGroup.x,
                 y: pivotW.y - state.dragGroup.y
