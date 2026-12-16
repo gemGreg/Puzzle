@@ -227,6 +227,8 @@
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
     const staticUrl = canvas.toDataURL('image/png');
     const staticImg = new Image();
@@ -372,6 +374,8 @@
     srcCanvas.width = Math.round(boardW * targetSrcScale);
     srcCanvas.height = Math.round(boardH * targetSrcScale);
     const sCtx = srcCanvas.getContext('2d');
+    sCtx.fillStyle = '#000000';
+    sCtx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
     sCtx.imageSmoothingEnabled = true;
     sCtx.imageSmoothingQuality = 'high';
     sCtx.drawImage(img, 0, 0, srcCanvas.width, srcCanvas.height);
