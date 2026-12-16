@@ -1187,6 +1187,10 @@ html, body {
 }
 
 @media (hover: none) and (pointer: coarse) {
+  .controls-hint {
+    display: none;
+  }
+
   .zoom-dock {
     z-index: 18;
   }

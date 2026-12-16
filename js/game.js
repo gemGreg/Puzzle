@@ -5735,7 +5735,9 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     if (!state.puzzle || !state.sourceCanvas) {
-      ctx.clearRect(0, 0, viewW, viewH);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawBackgroundDots(viewW, viewH);
       ctx.restore();
       return;
@@ -5890,8 +5892,9 @@
       }
     } else {
       ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, viewW, viewH);
       drawBackgroundDots(viewW, viewH);
       ctx.restore();
     }
@@ -7233,6 +7236,12 @@
   });
   window.addEventListener('pagehide', saveGameNow);
   window.addEventListener('resize', resizeCanvas);
+  if (typeof ResizeObserver === 'function') {
+    const boardResizeObserver = new ResizeObserver(() => {
+      resizeCanvas();
+    });
+    boardResizeObserver.observe(boardContainer);
+  }
   resizeCanvas();
   loadStoredOptions();
   restoreSavedGame();
