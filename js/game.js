@@ -145,6 +145,9 @@
     nextGroupId: 1,
     camera: { x: 0, y: 0, zoom: 1 },
     dragGroup: null,
+    dragPointerId: -1,
+    touchRotatePointerId: -1,
+    touchRotateLastAngle: 0,
     dragOffset: { x: 0, y: 0 },
     dragStartScreen: { x: 0, y: 0 },
     dragMovedPx: 0,
@@ -3526,12 +3529,29 @@
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
 
-    // Multi-touch pinch-to-zoom & two-finger pan (touchscreens only; leaves PC mouse untouched)
+    // Multi-touch: two-finger rotation while holding a piece, or pinch-to-zoom & pan on empty board
     if (e.pointerType === 'touch') {
       activeTouches.set(e.pointerId, pos);
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       if (activeTouches.size >= 2) {
         e.preventDefault();
+        if (
+          state.dragGroup &&
+          state.dragPointerId !== -1 &&
+          state.dragPointerId !== e.pointerId &&
+          state.rotationEnabled &&
+          !state.solved &&
+          !isLargeUprightGroup(state.dragGroup)
+        ) {
+          if (state.touchRotatePointerId === -1) {
+            const p1 = activeTouches.get(state.dragPointerId);
+            if (p1) {
+              state.touchRotatePointerId = e.pointerId;
+              state.touchRotateLastAngle = Math.atan2(pos.y - p1.y, pos.x - p1.x);
+            }
+          }
+          return;
+        }
         if (state.dragGroup) {
           releaseDraggedGroup();
           saveGameNow();
@@ -3634,6 +3654,8 @@
         }
         state.dragCoverGroups = nudgeOverlappingGroupsOnPickup(hitGroup, world);
         state.dragGroup = hitGroup;
+        state.dragPointerId = e.pointerId;
+        state.touchRotatePointerId = -1;
         state.dragOffset = {
           x: world.x - hitGroup.x,
           y: world.y - hitGroup.y
@@ -3695,6 +3717,8 @@
     state.dragHeightLastTime = 0;
     state.dragWorldVel = { x: 0, y: 0 };
     state.dragGroup = null;
+    state.dragPointerId = -1;
+    state.touchRotatePointerId = -1;
     clearWheelRotateFocus();
     state.stackDirty = true;
     if (state.solved) {
@@ -3732,6 +3756,33 @@
 
     if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
       activeTouches.set(e.pointerId, pos);
+      if (state.touchRotatePointerId !== -1 && state.dragGroup) {
+        const p1 = activeTouches.get(state.dragPointerId);
+        const p2 = activeTouches.get(state.touchRotatePointerId);
+        if (e.pointerId === state.touchRotatePointerId) {
+          if (p1 && p2) {
+            const curAngle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+            let dRad = curAngle - state.touchRotateLastAngle;
+            if (dRad > Math.PI) dRad -= Math.PI * 2;
+            else if (dRad < -Math.PI) dRad += Math.PI * 2;
+            state.touchRotateLastAngle = curAngle;
+            const deltaDeg = dRad * (180 / Math.PI) * 1.4;
+            if (Math.abs(deltaDeg) > 0.01) {
+              const pivotW = screenToWorld(p1.x, p1.y);
+              rotateGroupAroundWorldPoint(state.dragGroup, pivotW.x, pivotW.y, deltaDeg, false);
+              state.dragOffset = {
+                x: pivotW.x - state.dragGroup.x,
+                y: pivotW.y - state.dragGroup.y
+              };
+              state.needsRender = true;
+            }
+          }
+          return;
+        }
+        if (e.pointerId === state.dragPointerId && p1 && p2) {
+          state.touchRotateLastAngle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        }
+      }
       if (state.isPinching) {
         if (activeTouches.size >= 2) {
           const pair = getFirstTwoTouches();
@@ -3806,8 +3857,8 @@
       }
     }
 
-    // Ensure LPM release is caught even if another button is pressed
-    if (state.dragGroup && (e.buttons & 1) === 0) {
+    // Ensure LPM release is caught even if another button is pressed (mouse only)
+    if (state.dragGroup && e.pointerType !== 'touch' && (e.buttons & 1) === 0) {
       if (releaseDraggedGroup()) {
         saveGameNow();
       }
@@ -3856,6 +3907,9 @@
     }
 
     if (state.dragGroup) {
+      if (e.pointerType === 'touch' && state.dragPointerId !== -1 && e.pointerId !== state.dragPointerId) {
+        return;
+      }
       const world = screenToWorld(pos.x, pos.y);
       const now = performance.now();
       if (state.dragPrevWorld && state.dragPrevTime) {
@@ -3927,6 +3981,10 @@
 
     if (e.pointerType === 'touch') {
       activeTouches.delete(e.pointerId);
+      if (e.pointerId === state.touchRotatePointerId) {
+        state.touchRotatePointerId = -1;
+        return;
+      }
       if (state.isPinching && activeTouches.size < 2) {
         state.isPinching = false;
         state.pinchLastDist = 0;
@@ -3962,7 +4020,13 @@
       changed = true;
     }
 
-    if (state.dragGroup && (e.button === 0 || e.type === 'pointercancel')) {
+    if (
+      state.dragGroup &&
+      (
+        (e.pointerType === 'touch' && (e.pointerId === state.dragPointerId || e.type === 'pointercancel')) ||
+        (e.pointerType !== 'touch' && (e.button === 0 || e.type === 'pointercancel'))
+      )
+    ) {
       if (releaseDraggedGroup()) {
         changed = true;
       }
@@ -3980,6 +4044,8 @@
     state.isPinching = false;
     state.pinchLastDist = 0;
     state.pinchLastMid = null;
+    state.dragPointerId = -1;
+    state.touchRotatePointerId = -1;
     stopViewTilt();
     if (state.isPanning) {
       state.isPanning = false;
