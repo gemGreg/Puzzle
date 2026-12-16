@@ -159,7 +159,11 @@
     dragCoverGroups: [],     // Groups originally on top of dragGroup that still overlap it
     isPanning: false,
     panButton: -1,
+    panPointerId: -1,
     panLast: { x: 0, y: 0 },
+    isPinching: false,
+    pinchLastDist: 0,
+    pinchLastMid: null,
     isViewTilting: false,
     viewTiltLast: { x: 0, y: 0 },
     viewTilt: { pitch: 0, yaw: 0, targetPitch: 0, targetYaw: 0, lastTime: 0 },
@@ -3502,9 +3506,53 @@
     state.needsRender = true;
   }
 
+  const activeTouches = new Map();
+
+  function getFirstTwoTouches() {
+    let p0 = null;
+    let p1 = null;
+    for (const pt of activeTouches.values()) {
+      if (!p0) {
+        p0 = pt;
+      } else {
+        p1 = pt;
+        break;
+      }
+    }
+    return p0 && p1 ? [p0, p1] : null;
+  }
+
   canvas.addEventListener('pointerdown', (e) => {
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
+
+    // Multi-touch pinch-to-zoom & two-finger pan (touchscreens only; leaves PC mouse untouched)
+    if (e.pointerType === 'touch') {
+      activeTouches.set(e.pointerId, pos);
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      if (activeTouches.size >= 2) {
+        e.preventDefault();
+        if (state.dragGroup) {
+          releaseDraggedGroup();
+          saveGameNow();
+        }
+        if (state.isPanning) {
+          state.isPanning = false;
+          state.panButton = -1;
+          state.panPointerId = -1;
+        }
+        const pair = getFirstTwoTouches();
+        if (pair) {
+          state.isPinching = true;
+          state.pinchLastDist = Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+          state.pinchLastMid = {
+            x: (pair[0].x + pair[1].x) * 0.5,
+            y: (pair[0].y + pair[1].y) * 0.5
+          };
+        }
+        return;
+      }
+    }
 
     if (e.ctrlKey && !state.isViewTilting && !state.isPanning) {
       const viewW = boardContainer.clientWidth || 1;
@@ -3603,6 +3651,12 @@
         canvas.style.cursor = 'grabbing';
         try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         state.needsRender = true;
+      } else if (e.pointerType === 'touch') {
+        // One-finger drag on empty board pans on touchscreens (PC mouse LMB behavior stays unchanged)
+        state.isPanning = true;
+        state.panButton = 0;
+        state.panPointerId = e.pointerId;
+        state.panLast = pos;
       }
     }
   });
@@ -3676,6 +3730,33 @@
     if (!state.puzzle) return;
     const pos = getCanvasCoords(e);
 
+    if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+      activeTouches.set(e.pointerId, pos);
+      if (state.isPinching) {
+        if (activeTouches.size >= 2) {
+          const pair = getFirstTwoTouches();
+          if (pair) {
+            const curMidX = (pair[0].x + pair[1].x) * 0.5;
+            const curMidY = (pair[0].y + pair[1].y) * 0.5;
+            const curDist = Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+            if (state.pinchLastMid) {
+              state.camera.x += curMidX - state.pinchLastMid.x;
+              state.camera.y += curMidY - state.pinchLastMid.y;
+            }
+            if (state.pinchLastDist > 6 && curDist > 6) {
+              const factor = curDist / state.pinchLastDist;
+              setZoomAt(state.camera.zoom * factor, curMidX, curMidY);
+            } else {
+              state.needsRender = true;
+            }
+            state.pinchLastDist = curDist;
+            state.pinchLastMid = { x: curMidX, y: curMidY };
+          }
+        }
+        return;
+      }
+    }
+
     if (e.ctrlKey && !state.isViewTilting && !state.isPanning) {
       const viewW = boardContainer.clientWidth || 1;
       const viewH = boardContainer.clientHeight || 1;
@@ -3748,11 +3829,22 @@
     }
 
     if (state.isPanning) {
-      if ((e.buttons & 2) === 0) {
-        state.isPanning = false;
-        state.panButton = -1;
-        canvas.style.cursor = 'default';
-      } else {
+      if (state.panButton === 2) {
+        if ((e.buttons & 2) === 0) {
+          state.isPanning = false;
+          state.panButton = -1;
+          state.panPointerId = -1;
+          canvas.style.cursor = 'default';
+        } else {
+          const dx = pos.x - state.panLast.x;
+          const dy = pos.y - state.panLast.y;
+          state.camera.x += dx;
+          state.camera.y += dy;
+          state.panLast = pos;
+          state.needsRender = true;
+          return;
+        }
+      } else if (state.panButton === 0 && e.pointerId === state.panPointerId) {
         const dx = pos.x - state.panLast.x;
         const dy = pos.y - state.panLast.y;
         state.camera.x += dx;
@@ -3833,6 +3925,16 @@
   function finishPointerAction(e) {
     let changed = false;
 
+    if (e.pointerType === 'touch') {
+      activeTouches.delete(e.pointerId);
+      if (state.isPinching && activeTouches.size < 2) {
+        state.isPinching = false;
+        state.pinchLastDist = 0;
+        state.pinchLastMid = null;
+        changed = true;
+      }
+    }
+
     if (state.isViewTilting && ((e.buttons & 3) !== 3 || e.type === 'pointercancel')) {
       stopViewTilt();
     }
@@ -3845,9 +3947,17 @@
       changed = true;
     }
 
-    if (state.isPanning && (e.button === state.panButton || e.type === 'pointercancel')) {
+    if (
+      state.isPanning &&
+      (
+        (state.panButton === 0 && e.pointerId === state.panPointerId) ||
+        (state.panButton !== 0 && e.button === state.panButton) ||
+        e.type === 'pointercancel'
+      )
+    ) {
       state.isPanning = false;
       state.panButton = -1;
+      state.panPointerId = -1;
       canvas.style.cursor = 'default';
       changed = true;
     }
@@ -3866,10 +3976,15 @@
   window.addEventListener('pointerup', finishPointerAction);
   window.addEventListener('pointercancel', finishPointerAction);
   window.addEventListener('blur', () => {
+    activeTouches.clear();
+    state.isPinching = false;
+    state.pinchLastDist = 0;
+    state.pinchLastMid = null;
     stopViewTilt();
     if (state.isPanning) {
       state.isPanning = false;
       state.panButton = -1;
+      state.panPointerId = -1;
       canvas.style.cursor = 'default';
     }
   });
