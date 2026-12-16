@@ -7208,6 +7208,24 @@
     ctx.restore();
   }
 
+  // Prevent mobile browser double-tap zoom and Safari pinch-zoom on the page chrome
+  let lastTouchEndAt = 0;
+  document.addEventListener('touchend', (e) => {
+    const now = performance.now();
+    if (now - lastTouchEndAt <= 320 && e.touches.length === 0) {
+      const target = e.target;
+      const tag = target && target.tagName;
+      if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA' && tag !== 'BUTTON' && !(target && target.closest && target.closest('button, label, input, select'))) {
+        e.preventDefault();
+      }
+    }
+    lastTouchEndAt = now;
+  }, { passive: false });
+
+  document.addEventListener('gesturestart', (e) => {
+    e.preventDefault();
+  }, { passive: false });
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       saveGameNow();
