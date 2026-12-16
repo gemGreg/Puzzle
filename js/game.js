@@ -33,6 +33,7 @@
   const zoomLabel = document.getElementById('zoom-label');
   const zoomDock = document.getElementById('zoom-dock');
   const btnWheelZoomLock = document.getElementById('btn-wheel-zoom-lock');
+  const btnMobilePreview = document.getElementById('btn-mobile-preview');
   const zoomSliderWrap = document.getElementById('zoom-slider-wrap');
   const verticalZoomSlider = document.getElementById('vertical-zoom-slider');
 
@@ -209,7 +210,11 @@
     canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     canvas.height = Math.max(1, Math.floor(rect.height * dpr));
     if (!previewBox.hidden) {
-      applyPreviewSize(state.previewWidth, state.previewHeight);
+      if (previewBox.classList.contains('mobile-half-preview')) {
+        applyMobileHalfPreviewSize();
+      } else {
+        applyPreviewSize(state.previewWidth, state.previewHeight);
+      }
     }
     state.needsRender = true;
   }
@@ -595,14 +600,20 @@
     btnZoomOut.disabled = false;
 
     previewImg.src = state.imageDataUrl;
-    previewBox.hidden = false;
-    btnPreview.classList.add('active');
-    if (state.previewCustomSized) {
-      applyPreviewSize(state.previewWidth, state.previewHeight);
+    if (window.innerWidth <= 768) {
+      previewBox.hidden = true;
+      previewBox.classList.remove('mobile-half-preview');
     } else {
-      const initial = computeInitialPreviewSize(state.sourceImage, 240);
-      applyPreviewSize(initial.width, initial.height);
+      previewBox.hidden = false;
+      previewBox.classList.remove('mobile-half-preview');
+      if (state.previewCustomSized) {
+        applyPreviewSize(state.previewWidth, state.previewHeight);
+      } else {
+        const initial = computeInitialPreviewSize(state.sourceImage, 240);
+        applyPreviewSize(initial.width, initial.height);
+      }
     }
+    syncPreviewButtons();
 
     state.puzzle = puzzle;
     state.serializedPuzzle = PuzzleGeometry.serializePuzzle(puzzle);
@@ -4587,6 +4598,7 @@
 
     statsPanel.hidden = true;
     previewBox.hidden = true;
+    previewBox.classList.remove('mobile-half-preview');
     winBanner.hidden = true;
     confirmModal.hidden = true;
     previewGridCanvas.hidden = true;
@@ -4599,6 +4611,10 @@
     btnWelcomeChoose.classList.add('btn-primary');
 
     btnPreview.classList.remove('active');
+    if (btnMobilePreview) {
+      btnMobilePreview.classList.remove('active');
+      btnMobilePreview.setAttribute('aria-pressed', 'false');
+    }
     btnPreviewGrid.classList.remove('active');
     btnNewGame.disabled = true;
     btnPreview.disabled = true;
@@ -5007,19 +5023,70 @@
     previewResize = null;
   });
 
+  function syncPreviewButtons() {
+    const isOpen = !previewBox.hidden;
+    btnPreview.classList.toggle('active', isOpen);
+    if (btnMobilePreview) {
+      btnMobilePreview.classList.toggle('active', isOpen);
+      btnMobilePreview.setAttribute('aria-pressed', isOpen ? 'true' : 'false');
+    }
+  }
+
+  function applyMobileHalfPreviewSize() {
+    const header = previewBox.querySelector('.preview-header');
+    const headerH = header ? header.offsetHeight : 31;
+    const fullW = Math.max(160, boardContainer.clientWidth - 16);
+    const maxHalfH = Math.max(120, Math.floor(boardContainer.clientHeight * 0.5));
+    const aspect = getPreviewImageAspect();
+    const idealH = Math.round((fullW - 2) / aspect) + headerH + 2;
+    const targetH = Math.max(110, Math.min(idealH, maxHalfH));
+    previewBox.classList.add('mobile-half-preview');
+    previewBox.style.width = `${fullW}px`;
+    previewBox.style.height = `${targetH}px`;
+    layoutPreviewStage();
+    drawPreviewGrid();
+  }
+
   btnPreview.addEventListener('click', () => {
-    previewBox.hidden = !previewBox.hidden;
-    btnPreview.classList.toggle('active', !previewBox.hidden);
+    const willShow = previewBox.hidden;
+    previewBox.hidden = !willShow;
+    if (!willShow) {
+      previewBox.classList.remove('mobile-half-preview');
+    } else if (window.innerWidth <= 768) {
+      applyMobileHalfPreviewSize();
+    } else {
+      previewBox.classList.remove('mobile-half-preview');
+      applyPreviewSize(state.previewWidth, state.previewHeight);
+    }
+    syncPreviewButtons();
     drawPreviewGrid();
     scheduleSave(100);
   });
+
+  if (btnMobilePreview) {
+    btnMobilePreview.addEventListener('click', () => {
+      const willShow = previewBox.hidden;
+      if (willShow) {
+        previewBox.hidden = false;
+        applyMobileHalfPreviewSize();
+      } else {
+        previewBox.hidden = true;
+        previewBox.classList.remove('mobile-half-preview');
+      }
+      syncPreviewButtons();
+      scheduleSave(100);
+    });
+  }
 
   btnPreviewGrid.addEventListener('click', () => {
     state.previewGridEnabled = !state.previewGridEnabled;
     btnPreviewGrid.classList.toggle('active', state.previewGridEnabled);
     if (state.previewGridEnabled && previewBox.hidden) {
       previewBox.hidden = false;
-      btnPreview.classList.add('active');
+      if (window.innerWidth <= 768) {
+        applyMobileHalfPreviewSize();
+      }
+      syncPreviewButtons();
     }
     drawPreviewGrid();
     scheduleSave(100);
@@ -5029,7 +5096,8 @@
 
   btnClosePreview.addEventListener('click', () => {
     previewBox.hidden = true;
-    btnPreview.classList.remove('active');
+    previewBox.classList.remove('mobile-half-preview');
+    syncPreviewButtons();
     scheduleSave(100);
   });
 
