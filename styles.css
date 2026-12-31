@@ -1102,7 +1102,8 @@ html, body {
   }
 
   .zoom-lock-btn {
-    display: none;
+    width: 36px;
+    height: 36px;
   }
 
   .mobile-preview-btn {
@@ -1112,7 +1113,6 @@ html, body {
   }
 
   .zoom-slider-wrap {
-    display: flex !important;
     gap: 5px;
     padding: 2px 1px 4px;
   }
@@ -1196,16 +1196,13 @@ html, body {
   }
 
   .zoom-lock-btn {
-    display: none;
+    width: 36px;
+    height: 36px;
   }
 
   .mobile-preview-btn {
     display: inline-flex;
     width: 36px;
     height: 36px;
-  }
-
-  .zoom-slider-wrap {
-    display: flex !important;
   }
 }

@@ -3820,7 +3820,7 @@
               state.camera.x += curMidX - state.pinchLastMid.x;
               state.camera.y += curMidY - state.pinchLastMid.y;
             }
-            if (state.pinchLastDist > 6 && curDist > 6) {
+            if (state.wheelZoomEnabled && state.pinchLastDist > 6 && curDist > 6) {
               const factor = curDist / state.pinchLastDist;
               setZoomAt(state.camera.zoom * factor, curMidX, curMidY);
             } else {
